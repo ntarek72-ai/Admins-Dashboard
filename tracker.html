@@ -124,7 +124,17 @@
   .powered-by b{ color:var(--brand-dark); font-weight:700; }
   .powered-by.on-page{ color:var(--slate); margin-top:32px; padding-top:16px; border-top:1px solid var(--line); }
   .powered-by.on-page b{ color:var(--brand-dark); }
-  #appContent{ display:none; }
+  #appContent{ display:none; position:relative; }
+  #loadOverlay{
+    position:fixed; inset:0; background:rgba(255,255,255,.92); z-index:500;
+    display:flex; align-items:center; justify-content:center; flex-direction:column; gap:10px;
+  }
+  #loadOverlay .spin{
+    width:34px; height:34px; border:4px solid var(--line); border-top-color:var(--brand);
+    border-radius:50%; animation:spin .8s linear infinite;
+  }
+  #loadOverlay .msg{ color:var(--slate); font-size:14px; font-weight:600; }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -141,6 +151,10 @@
 </div>
 
 <div id="appContent">
+<div id="loadOverlay">
+  <div class="spin"></div>
+  <div class="msg">جاري تحميل أحدث البيانات، لحظات من فضلك...</div>
+</div>
 <div class="wrap">
   <header>
     <div>
@@ -279,7 +293,7 @@ const PROCESSES = {
     "Matching (Stapling)": { rate: 20, cap8: 9600 },
     "Matching & Stamping": { rate: 12, cap8: 5760 },
     "Stamping": { rate: 30, cap8: 14400 },
-    "Uploading": { rate: 60, cap8: 28800 },
+    "Invoicing & Uploading": { rate: 15, cap8: 7200 },
     "Full cycle": { rate: 6.67, cap8: 3200 },
     "AWB / Numbering Updated": { rate: 14.29, cap8: 6857 },
     "AWB / Sorting": { rate: 10, cap8: 4800 },
@@ -1219,6 +1233,9 @@ function setSyncStatus(msg, isError){
   el.style.color = isError ? 'var(--danger)' : 'var(--slate)';
 }
 
+// Returns true on success, false on any failure (network error or non-OK response).
+// Never touches the in-memory `tasks` array on failure, so a flaky connection
+// can't silently wipe out what's already loaded.
 async function loadTasks(){
   try{
     setSyncStatus('Loading...');
@@ -1226,18 +1243,65 @@ async function loadTasks(){
     if(!res.ok){
       const body = await res.text();
       setSyncStatus('Load failed: HTTP ' + res.status + ' - ' + body.slice(0, 150), true);
-      return;
+      return false;
     }
-    tasks = await res.json();
+    const data = await res.json();
+    if(!Array.isArray(data)){
+      // malformed/unexpected response - do NOT replace good local data with garbage
+      setSyncStatus('Load error: unexpected response', true);
+      return false;
+    }
+    tasks = data;
     setSyncStatus('Synced just now');
+    return true;
   }catch(e){
     setSyncStatus('Load error: ' + e.message, true);
+    return false;
   }
 }
 
 let saveQueued = false;
 
+// Attempts one save, retrying a few times on transient failures (e.g. "Failed to
+// fetch" from a brief network drop) before giving up and surfacing the error.
+async function saveOnce(){
+  const MAX_ATTEMPTS = 3;
+  for(let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++){
+    try{
+      setSyncStatus(attempt === 1 ? 'Saving...' : 'Saving... (retry ' + attempt + ')');
+      const res = await fetch(APPS_SCRIPT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(tasks)
+      });
+      if(res.ok){
+        setSyncStatus('Saved just now');
+        lastLocalSaveAt = Date.now();
+        return true;
+      }
+      const errBody = await res.text();
+      if(attempt === MAX_ATTEMPTS){
+        setSyncStatus('Save failed: HTTP ' + res.status + ' - ' + errBody.slice(0, 150), true);
+        return false;
+      }
+    }catch(e){
+      if(attempt === MAX_ATTEMPTS){
+        setSyncStatus('Save error: ' + e.message + ' (gave up after ' + MAX_ATTEMPTS + ' tries - your changes are still on this screen, try again in a moment)', true);
+        return false;
+      }
+    }
+    await new Promise(function(r){ setTimeout(r, 1500 * attempt); });
+  }
+  return false;
+}
+
 async function saveTasks(){
+  // Never save before the initial load has finished - otherwise a click that
+  // lands before the first GET completes would push a near-empty `tasks` array
+  // and overwrite everyone else's data on the server.
+  if(!appReady && initialLoadPromise){
+    await initialLoadPromise;
+  }
   if(saving){
     // another save is already in flight - don't drop this change, queue a follow-up save
     // so it still reaches the server instead of being silently lost on the next auto-refresh
@@ -1247,23 +1311,7 @@ async function saveTasks(){
   saving = true;
   do {
     saveQueued = false;
-    try{
-      setSyncStatus('Saving...');
-      const res = await fetch(APPS_SCRIPT_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(tasks)
-      });
-      if(res.ok){
-        setSyncStatus('Saved just now');
-        lastLocalSaveAt = Date.now();
-      } else {
-        const errBody = await res.text();
-        setSyncStatus('Save failed: HTTP ' + res.status + ' - ' + errBody.slice(0, 150), true);
-      }
-    }catch(e){
-      setSyncStatus('Save error: ' + e.message, true);
-    }
+    await saveOnce();
   } while(saveQueued);
   saving = false;
 }
@@ -1300,11 +1348,27 @@ document.getElementById('assigneeFilter').addEventListener('change', function(){
 });
 document.getElementById('dateFilter').value = todayStr();
 
+let appReady = false;
+let initialLoadPromise = null;
+
 async function init(){
-  await loadTasks();
+  const ov = document.getElementById('loadOverlay');
+  const ovMsg = ov ? ov.querySelector('.msg') : null;
+  let attempt = 0;
+  let ok = false;
+  while(!ok){
+    attempt++;
+    ok = await loadTasks();
+    if(!ok){
+      if(ovMsg) ovMsg.textContent = 'تعذر الاتصال بالسيرفر، جاري إعادة المحاولة... (محاولة ' + attempt + ')';
+      await new Promise(function(r){ setTimeout(r, 3000); });
+    }
+  }
   render();
+  appReady = true;
+  if(ov) ov.style.display = 'none';
 }
-init();
+initialLoadPromise = init();
 
 function isTypingInField(){
   const el = document.activeElement;
