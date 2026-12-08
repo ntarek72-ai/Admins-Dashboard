@@ -220,7 +220,7 @@ select:focus-visible,.btn:focus-visible{outline:3px solid #14181F;outline-offset
 
   <section id="checker">
     <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap">
-      <h2>Review a sheet <span style="font-size:12px;font-weight:600;color:#6b7280;margin-left:8px">version 19 Nov 13:50</span></h2>
+      <h2>Review a sheet <span style="font-size:12px;font-weight:600;color:#6b7280;margin-left:8px">version 8 Dec 13:20</span></h2>
       <div style="font-size:15px;color:#5B6671">Upload the sheet you want to check. It is read inside your browser and is not uploaded anywhere.</div>
     </div>
     <div class="ckbox">
@@ -1327,14 +1327,16 @@ tiles.innerHTML = COMPANIES.filter((c) => c.featured).map((c) => {
       for (let r = 1; r <= nLines; r++) { const x = U.cells[XL.addr(uHr + r, u.c)]; if (x && x.v != null && x.v !== '') TB.cells[XL.addr(tHr + r, h.c)] = { v: x.v }; }
     });
     // "Is Local" missing but the sheet has its own per-line rebate column: work it out from the rebate (local rate -> local)
-    const locIn = inputs.filter((h) => !uMap[h.key] && /is ?local/i.test(h.name))[0], rebT = tH.filter((h) => /^rebates?$/i.test(h.name) && uMap[h.key])[0];
+    const locIn = inputs.filter((h) => !uMap[h.key] && /is ?loc/i.test(h.name))[0], rebU = uH.filter((h) => /^(rebates?|reb)$/i.test(String(h.name).trim()))[0], rebT = tH.filter((h) => /^(rebates?|reb)$/i.test(h.name.trim()) && uMap[h.key])[0] || (rebU ? { key: rebU.key } : null);
     if (locIn && rebT) {
+      const rebCol = (uMap[rebT.key] || uH.filter((h) => h.key === rebT.key)[0]).c, rebNm = (uMap[rebT.key] || uH.filter((h) => h.key === rebT.key)[0]).name;
       let locRate = null; const st = tpl.Settings || tpl.settings;
       if (st) for (const a in st.cells) { const x = st.cells[a]; if (typeof x.v === 'string' && /local/i.test(x.v) && /rebate/i.test(x.v)) { const m = /^([A-Z]+)(\d+)$/.exec(a); for (let c = XL.colNum(m[1]) + 1; c <= XL.colNum(m[1]) + 3; c++) { const y = st.cells[XL.addr(+m[2], c)]; if (y && typeof y.v === 'number') { locRate = y.v; break; } } if (locRate != null) break; } }
+      if (locRate == null) { let mx = null; for (let r = 1; r <= nLines; r++) { const x = U.cells[XL.addr(uHr + r, rebCol)]; if (x && typeof x.v === 'number' && (mx === null || x.v > mx)) mx = x.v; } locRate = mx; }
       if (locRate != null) {
-        for (let r = 1; r <= nLines; r++) { const x = U.cells[XL.addr(uHr + r, uMap[rebT.key].c)]; if (x && typeof x.v === 'number') TB.cells[XL.addr(tHr + r, locIn.c)] = { v: Math.abs(x.v - locRate) < 1e-9 }; }
+        for (let r = 1; r <= nLines; r++) { const x = U.cells[XL.addr(uHr + r, rebCol)]; if (x && typeof x.v === 'number') TB.cells[XL.addr(tHr + r, locIn.c)] = { v: Math.abs(x.v - locRate) < 1e-9 }; }
         missing.splice(missing.indexOf(locIn.name), 1);
-        res.info.push('"' + locIn.name + '" is not in your sheet, so it was worked out from your rebate column (' + uMap[rebT.key].name + '): lines at ' + +(locRate * 100).toFixed(2) + '% are local, the others imported.');
+        res.info.push('"' + locIn.name + '" is not in your sheet, so it was worked out from your rebate column (' + rebNm + '): lines at ' + +(locRate * 100).toFixed(2) + '% are local, the others imported.');
       }
     }
     if (uMap.__fuzzy) res.info.push('Columns matched by similar names: ' + uMap.__fuzzy.join('; ') + '.');
