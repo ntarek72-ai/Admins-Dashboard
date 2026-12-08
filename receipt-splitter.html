@@ -58,6 +58,11 @@ p { margin: 0; }
 button.mini { padding: 2px 9px; min-width: 30px; font-size: 14px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer; }
 button.mini:disabled { opacity: .35; cursor: default; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.rules { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.rulerow { display: flex; gap: 8px; margin: 6px 0; align-items: center; flex-wrap: wrap; }
+.rulerow input { padding: 6px 9px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; min-width: 0; }
+.rulerow input.nm { flex: 1 1 200px; }
+.rulerow input.pc { width: 90px; }
 label.check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; }
 label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
 button { font: inherit; font-weight: 500; border-radius: 7px; padding: 9px 16px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
@@ -113,6 +118,15 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
     <ul class="chosen" id="chosen" hidden></ul>
     <p class="note" id="orderhint" hidden><b>The files are processed in the order shown above</b>, one after the other (numbering continues from one file to the next). Use the arrows to change the order, or ✕ to remove a file.</p>
     <div class="row" id="revrow" hidden><button id="rev" type="button">⇅ Reverse the order of the list</button></div>
+    <div class="rules" id="rules">
+      <p class="note"><b>Change a discount % on the receipt</b> (optional). Type the item name (or part of it) and the new percentage, for example <b>crestor</b> and <b>14</b> (0.14 also works). The receipt's discount, totals and net are recalculated; approvals are never changed.</p>
+      <div id="rulerows"></div>
+      <button class="mini" id="addrule" type="button" style="width:auto;padding:4px 12px">+ Add another item</button>
+    </div>
+    <div class="rules" id="numsrcbox">
+      <p class="note"><b>Numbers from an old numbered file</b> (optional). If the file above is new and not numbered, choose the old numbered file here. Each receipt gets the number that the same order number has in the old file. Orders that are not in the old file are listed with a note.</p>
+      <div class="rulerow"><input id="numsrc" type="file" accept="application/pdf,.pdf"><button class="mini" id="numsrcx" type="button" title="Remove" style="display:none">\u2715</button></div>
+    </div>
     <div class="row">
       <label class="check"><input type="checkbox" id="splitonly"> Also make a PDF with only the split orders</label>
       <label class="check"><input type="checkbox" id="attachleft"> Items not found in any approval: keep them on the closest receipt (by price) instead of a separate receipt at the end</label>
@@ -120,6 +134,7 @@ td.num, th.num { text-align: right; font-family: var(--mono); }
     </div>
     <div class="row" style="margin-top:12px">
       <label class="check"><input type="checkbox" id="numbering"> Number the orders in Arabic digits (top right of each invoice)</label>
+      <label class="check"><input type="checkbox" id="keepnum"> The file is already numbered: keep each order's number (rebuilt receipts get the same number back)</label>
       <label class="check" id="startwrap" style="opacity:.5">Start from <input type="number" id="startno" min="0" step="1" value="1" disabled style="width:90px;padding:4px 6px;font:inherit;border:1px solid var(--line, #c9ccd1);border-radius:6px;background:transparent;color:inherit"></label>
     </div>
     <p class="note">The file is processed inside this browser tab and is never uploaded. Very large exports need a lot of memory: if the tab slows down, send the export in batches of about 150 orders, each starting at an order's invoice page.</p>
@@ -160,6 +175,19 @@ function stampContent(n, W, H) {
   let out = 'q 0 g 0 G 0.35 w 1 j\n';
   str.forEach(g => { out += `q ${k.toFixed(5)} 0 0 ${k.toFixed(5)} ${x.toFixed(2)} ${y.toFixed(2)} cm ${g.pdf} B Q\n`; x += g.adv * k; });
   return out + 'Q\n';
+}
+
+
+// the number a previous run stamped on a receipt (drawn from the digit shapes above): read it back from the page's content
+let DIGIT_PATHS = null;
+function readStampedNumber(bytes) {
+  if (!DIGIT_PATHS) DIGIT_PATHS = AR_DIGITS.g.map(g => { if (!g.pdf) g.pdf = g.p.replace(/([mlch])((?: -?[\d.]+)*)/g, (_, op, nums) => (nums.trim() ? nums.trim() + ' ' : '') + op); return g.pdf; });
+  let txt = ''; for (let i = 0; i < bytes.length; i += 8192) txt += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  const found = [], re = /q\s+([\d.]+) 0 0 \1 (-?[\d.]+) (-?[\d.]+) cm\s+([^]*?) B\s+Q/g; let m;
+  while ((m = re.exec(txt))) { const d = DIGIT_PATHS.indexOf(m[4].trim()); if (d >= 0) found.push({ x: parseFloat(m[2]), y: parseFloat(m[3]), d }); }
+  if (!found.length) return null;
+  const y0 = found[0].y; const row = found.filter(f => Math.abs(f.y - y0) < 1).sort((a, b) => a.x - b.x);
+  return parseInt(row.map(f => f.d).join(''), 10);
 }
 
 // ------------------------------------------------------------------ tokenizer
@@ -445,16 +473,22 @@ const norm = s => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 const fx = v => { const s = (Math.round(v * 1000) / 1000).toString(); return s; };
 
 // ------------------------------------------------------------------ invoice analysis + rebuild
-function groupUnits(ops) {
-  const units = []; let i = 0;
-  while (i < ops.length) {
+function groupUnits(ops, from, to, nested) {
+  from = from || 0; to = to === undefined ? ops.length : to;
+  const units = []; let i = from;
+  while (i < to) {
     const name = ops[i].op;
     if (name === 'q' || name === 'BT') {
       const end = name === 'q' ? 'Q' : 'ET'; let depth = 0, j = i;
-      for (; j < ops.length; j++) {
+      for (; j < to; j++) {
         if (ops[j].op === name) depth++; else if (ops[j].op === end) { depth--; if (depth === 0) break; }
       }
-      if (j >= ops.length) j = ops.length - 1;
+      if (j >= to) j = to - 1;
+      // a page whose whole content sits inside one q ... Q (pages stamped by an earlier version): look at what is inside
+      if (!nested && i === from && from === 0 && name === 'q' && j - i > 40 && ops[j].op === 'Q') {
+        const inner = groupUnits(ops, i + 1, j, true);
+        if (inner.length > 3) { units.push(...inner); i = j + 1; continue; }
+      }
       units.push({ a: i, b: j }); i = j + 1;
     } else { units.push({ a: i, b: i }); i++; }
   }
@@ -489,8 +523,15 @@ function analyzePage(scan) {
   const byTop = new Map();
   for (const r of uniq.values()) { const k = r[2] + '|' + r[3]; if (!byTop.has(k)) byTop.set(k, []); byTop.get(k).push(r); }
   const groups = [...byTop.entries()].map(([k, v]) => ({ t: v[0][2], b: v[0][3], v }));
-  const head = groups.filter(g => g.v.length >= 5).sort((p, q) => p.t - q.t)[0];
-  const summ = groups.filter(g => g.v.length === 3).sort((p, q) => p.t - q.t)[0];
+  let head = groups.filter(g => g.v.length >= 5).sort((p, q) => p.t - q.t)[0];
+  let summ = groups.filter(g => g.v.length === 3).sort((p, q) => p.t - q.t)[0];
+  if (!head || !summ) {       // pages written by an earlier version: one wide header rectangle; the columns are the vertical grid lines
+    const vs = segs.filter(sg => Math.abs(sg[0] - sg[2]) < 0.01).map(sg => ({ x: sg[0], y0: H - Math.max(sg[1], sg[3]), y1: H - Math.min(sg[1], sg[3]) }));
+    const colsFor = (t, b, x0, x1) => [...new Set(vs.filter(v => v.y0 <= t + 0.6 && v.y1 >= b - 0.6 && v.x >= x0 - 0.5 && v.x <= x1 + 0.5).map(v => Math.round(v.x * 10) / 10))].sort((p, q) => p - q);
+    const singles = groups.filter(g => g.v.length === 1).sort((p, q) => p.t - q.t);
+    if (!head) { const g = singles.find(g => g.v[0][1] - g.v[0][0] > 400); if (g) { const xs = colsFor(g.t, g.b, g.v[0][0], g.v[0][1]); if (xs.length >= 6) head = { t: g.t, b: g.b, v: xs.slice(0, -1).map((x, i) => [x, xs[i + 1], g.t, g.b]) }; } }
+    if (!summ) { const g = singles.find(g => g.v[0][1] - g.v[0][0] < 400 && (!head || g.t > head.t)); if (g) { const xs = colsFor(g.t, g.b, g.v[0][0], g.v[0][1]); if (xs.length === 4) summ = { t: g.t, b: g.b, v: xs.slice(0, -1).map((x, i) => [x, xs[i + 1], g.t, g.b]) }; } }
+  }
   if (!head && !summ) throw new Error('could not find the items table / summary table');
   const colOf = (v, cols) => { for (let i = 0; i < cols.length - 1; i++) if (v >= cols[i] - 1 && v < cols[i + 1]) return i; return -1; };
   const mid = r => r.top - 0.35 * r.size;
@@ -503,7 +544,7 @@ function analyzePage(scan) {
     const hl = segs.filter(sg => Math.abs(sg[1] - sg[3]) < 0.01).map(sg => ({ x0: Math.min(sg[0], sg[2]), x1: Math.max(sg[0], sg[2]), top: H - sg[1] }));
     const topsSet = new Set();
     hl.forEach(l => {
-      if (Math.abs(l.x0 - COLS[0]) < 0.4 && Math.abs(l.x1 - COLS[1]) < 0.4 && l.top >= HB - 0.3 && l.top < (summ ? ST - 1 : H)) topsSet.add(Math.round(l.top * 10) / 10);
+      if (Math.abs(l.x0 - COLS[0]) < 0.4 && (Math.abs(l.x1 - COLS[1]) < 0.4 || Math.abs(l.x1 - COLS[COLS.length - 1]) < 0.4) && l.top >= HB - 0.3 && l.top < (summ ? ST - 1 : H)) topsSet.add(Math.round(l.top * 10) / 10);
     });
     const tops = [...topsSet].sort((p, q) => p - q);
     const bands = []; for (let k = 0; k + 1 < tops.length; k++) bands.push([tops[k], tops[k + 1]]);
@@ -616,13 +657,13 @@ function buildInvoice(an, sel) {
   const COLS = first.COLS;
   const drawHead = (proto, top) => {
     const dy = proto.HT - top;
-    put(`q ${proto.rectColor} ${fx(COLS[0])} ${fx(H - (top + proto.HB - proto.HT))} ${fx(COLS[COLS.length - 1] - COLS[0])} ${fx(proto.HB - proto.HT)} re f Q\n`);
+    put(`q ${proto.rectColor} ` + COLS.slice(0, -1).map((x, i) => `${fx(x)} ${fx(H - (top + proto.HB - proto.HT))} ${fx(COLS[i + 1] - x)} ${fx(proto.HB - proto.HT)} re`).join(' ') + ' f Q\n');
     proto.headRuns.forEach(r => emit(r, dy));
     cur.top = top; cur.hl = [top, top + proto.HB - proto.HT]; cur.bottom = top + proto.HB - proto.HT;
   };
   const closeTable = () => {
     let g = 'q 0.886 G 0.75 w\n';
-    cur.hl.forEach(t => { g += `${fx(COLS[0])} ${fx(H - t)} m ${fx(COLS[COLS.length - 1])} ${fx(H - t)} l S\n`; });
+    cur.hl.forEach(t => { COLS.slice(0, -1).forEach((x, i) => { g += `${fx(x)} ${fx(H - t)} m ${fx(COLS[i + 1])} ${fx(H - t)} l S\n`; }); });
     COLS.forEach(x => { g += `${fx(x)} ${fx(H - cur.top)} m ${fx(x)} ${fx(H - cur.bottom)} l S\n`; });
     put(g + 'Q\n');
   };
@@ -668,7 +709,7 @@ function buildInvoice(an, sel) {
   if (sy + need > LIM) { const c = contPage(); sy = c.top; }
   if (sy + need > LIM + 12) throw new Error('the summary does not fit on the page');
   const dyS = sp.ST - sy;
-  put(`q ${sp.rectColor} ${fx(SCOLS[0])} ${fx(H - (sy + hdrH))} ${fx(SCOLS[SCOLS.length - 1] - SCOLS[0])} ${fx(hdrH)} re f Q\n`);
+  put(`q ${sp.rectColor} ` + SCOLS.slice(0, -1).map((x, i) => `${fx(x)} ${fx(H - (sy + hdrH))} ${fx(SCOLS[i + 1] - x)} ${fx(hdrH)} re`).join(' ') + ' f Q\n');
   sp.sumRuns.filter(r => !sp.sumRows.some(row => row.cells.includes(r))).forEach(r => emit(r, dyS));
   srows.forEach(row => row.cells.forEach((r, ci) => {
     if (!r) return;
@@ -681,7 +722,7 @@ function buildInvoice(an, sel) {
   }));
   let sg = 'q 0.886 G 0.75 w\n';
   const ys = [sy, sy + hdrH]; for (let k = 1; k <= srows.length; k++) ys.push(sy + hdrH + rowH * k);
-  ys.forEach(t => { sg += `${fx(SCOLS[0])} ${fx(H - t)} m ${fx(SCOLS[SCOLS.length - 1])} ${fx(H - t)} l S\n`; });
+  ys.forEach(t => { SCOLS.slice(0, -1).forEach((x, i) => { sg += `${fx(x)} ${fx(H - t)} m ${fx(SCOLS[i + 1])} ${fx(H - t)} l S\n`; }); });
   SCOLS.forEach(x => { sg += `${fx(x)} ${fx(H - sy)} m ${fx(x)} ${fx(H - ys[ys.length - 1])} l S\n`; });
   put(sg + 'Q\n');
   return { pages: outPages.map(o => ({ tpl: o.tpl, bytes: concatBytes(o.chunks) })), tot, dis, net };
@@ -908,13 +949,71 @@ function splitAcross(an, row, hits, aRowsOf) {
   return { parts, qAll };
 }
 
+
+// ------------------------------------------------------------------ discount percentages typed by the user (receipt only; approvals are never touched)
+function parseRules(list) {
+  const out = [];
+  (list || []).forEach(r => {
+    const words = String(r && r.name || '').toLowerCase().split(/[^a-z0-9؀-ۿ]+/).filter(Boolean);
+    let p = parseFloat(String(r && r.pct).replace(',', '.').replace('%', ''));
+    if (!words.length || !(p >= 0)) return;
+    if (p <= 1 && !/%/.test(String(r.pct))) p = p * 100;           // "0.14" means 14 %
+    out.push({ words, pct: p, label: String(r.name).trim() });
+  });
+  return out;
+}
+const ruleHits = (rule, name) => {
+  const nw = String(name).toLowerCase().split(/[^a-z0-9؀-ۿ]+/).filter(Boolean);
+  return rule.words.every(w => nw.some(x => x.startsWith(w)));
+};
+// rewrite the discount column (and the totals that follow from it) of the matching rows; returns the changes
+function applyDiscountRules(an, rules) {
+  const changes = [];
+  an.rows.forEach((row, i) => {
+    const rule = rules.find(r => ruleHits(r, row.name));
+    if (!rule) return;
+    const nd = Math.round(row.total * rule.pct / 100 / 1000) * 1000;       // 3 decimals
+    if (nd === row.disc) return;
+    const qc = row.runs.find(r => colOfX(r.x, an.first.COLS) === 4);
+    const qty = qc ? parseFloat(qc.text.replace(/,/g, '')) : NaN;
+    if (!(qty > 0)) throw new Error(`quantity of ${row.name} could not be read`);
+    const nr = deriveRow(an, row, qty, row.total, nd, undefined);
+    delete nr.qtyNote; delete nr.qtyAll;
+    changes.push({ item: row.name, pct: rule.pct, from: row.disc, to: nd });
+    an.disc += nd - row.disc; if (an.net !== null) an.net -= nd - row.disc;
+    an.rows[i] = nr;
+  });
+  return changes;
+}
 // ------------------------------------------------------------------ main
 const tick = () => new Promise(r => setTimeout(r, 0));
+
+
+// order number -> the number stamped on its receipt, read from an already numbered file
+async function readNumberMap(bytes, L, progress) {
+  const doc = await L.PDFDocument.load(bytes, { updateMetadata: false, throwOnInvalidObject: false });
+  const pgs = doc.getPages(), map = {}, dup = {};
+  for (let i = 0; i < pgs.length; i++) {
+    const sc = scanPage(L, doc.context, pgs[i]);
+    const t = pageText(sc);
+    if (!/Pharmacy Invoice/.test(t)) continue;
+    const no = (/Order Number:?\s*(\S+)/.exec(t) || [])[1];
+    if (!no) continue;
+    const n = readStampedNumber(sc.bytes);
+    if (n === null || Number.isNaN(n)) continue;
+    if (no in map && map[no] !== n) dup[no] = true;
+    if (!(no in map)) map[no] = n;
+    if (i % 25 === 0 && progress) { progress({ phase: 'Reading the numbered file', done: i, total: pgs.length }); await new Promise(r => setTimeout(r, 0)); }
+  }
+  Object.keys(dup).forEach(k => delete map[k]);       // the same order with two different numbers: not safe to copy
+  return map;
+}
 
 async function processPdf(fileBytes, opts) {
   opts = opts || {};
   const L = opts.PDFLib || root.PDFLib;
   const progress = opts.onProgress || (() => {});
+  const numberMap = opts.numberSource ? await readNumberMap(opts.numberSource, L, progress) : null;
   const src = await L.PDFDocument.load(fileBytes, { updateMetadata: false, throwOnInvalidObject: false });
   const ctx = src.context;
   const pages = src.getPages();
@@ -955,6 +1054,7 @@ async function processPdf(fileBytes, opts) {
   const keepAsIs = (s, e, extra) => { for (let i = s; i < e; i++) plan.push({ src: i }); };
   let nSplit = 0;
 
+  const RULES = parseRules(opts.discountRules);
   const numbering = opts.numbering && opts.numbering.enabled ? opts.numbering : null;
   let serial = numbering ? Math.max(0, Math.floor(Number(numbering.start) || 1)) : 0;
   let dupTotal = 0;
@@ -970,7 +1070,12 @@ async function processPdf(fileBytes, opts) {
     const firstBlank = (() => { for (let i = s + 1; i < e; i++) if (info[i].blank) return i; return -1; })();
     const invEnd = recStarts.length ? recStarts[0] : (firstBlank >= 0 ? firstBlank : e);
     const hasInvoice = /Pharmacy Invoice/.test(info[s].text);
-    const stamp = hasInvoice && numbering ? serial++ : null;      // one number per order
+    let stamp = hasInvoice && numbering ? serial++ : null;      // one number per order
+    let kept = null;
+    if (numberMap && hasInvoice) kept = label in numberMap ? numberMap[label] : null;
+    else if (opts.keepNumbers && hasInvoice) { try { kept = readStampedNumber(scanPage(L, ctx, pages[s]).bytes); } catch (_) { kept = null; } }
+    if (numberMap) stamp = kept;                                      // new file: every receipt gets its number from the numbered file
+    const rebuildStamp = (opts.keepNumbers || numberMap) ? kept : stamp;             // pages that are rebuilt lose their old number, so they get it again
     const mk = (i, st) => { const it = { src: i }; if (st && stamp !== null) it.stamp = stamp; return it; };
     const keepRaw = () => { for (let i = s; i < e; i++) plan.push(mk(i, i < invEnd)); };
     if (!hasInvoice) {
@@ -1016,12 +1121,29 @@ async function processPdf(fileBytes, opts) {
         report.push({ order: label, status: 'UNCHANGED - needs review', problems: ['no approval for this patient (attached approval ' + removed.map(r => '#' + (r.id || '?')).join(', ') + ' belongs to a different patient)'], approvals: all.length, serial: stamp });
         continue;
       }
+      if (RULES.length) {                  // no approval: the receipt can still get the typed discount percentages
+        try {
+          const sc0 = []; for (let i = s; i < invEnd; i++) { if (!info[i].inv) throw new Error('x'); sc0.push(scanPage(L, ctx, pages[i])); }
+          const an0 = analyzeInvoice(sc0, info[s].text), ch0 = applyDiscountRules(an0, RULES);
+          if (ch0.length) {
+            const b = buildInvoice(an0, an0.rows);
+            b.pages.forEach(pgb => { const item = { src: s + pgb.tpl, content: pgb.bytes }; if (rebuildStamp !== null) item.stamp = rebuildStamp; plan.push(item); splitPlan.push(item); });
+            for (let i = invEnd; i < e; i++) plan.push(mk(i, false));
+            nSplit++;
+            report.push({ order: label, status: 'split', approvals: 0, noApprovalItems: 0, serial: rebuildStamp, warnings: (opts.keepNumbers || numberMap) && kept === null ? ['this receipt had no number to keep'] : [],
+              receipts: [{ receipt: null, noApproval: true, items: an0.rows.map(r => r.name), total: fmtMicro(b.tot), discount: fmtMicro(b.dis), net: fmtMicro(b.net) }],
+              discountChanges: ch0.map(c => `${c.item}: discount ${fmtMicro(c.from)} -> ${fmtMicro(c.to)} (${+c.pct.toFixed(2)}%)`),
+              check: `${fmtMicro(b.tot)} / ${fmtMicro(b.dis)} / ${fmtMicro(b.net)}` });
+            continue;
+          }
+        } catch (_) { /* fall through: left as it was */ }
+      }
       keepRaw();
       report.push({ order: label, status: 'UNCHANGED - needs review', problems: ['receipt has no approval'], approvals: 0 });
       continue;
     }
 
-    let an = null, groups = null, left = [], quiet = null, trivial = false, foldNext = -1;
+    let an = null, groups = null, left = [], quiet = null, trivial = false, foldNext = -1, discChanges = [];
     const derived = [], aRowsCache = {}; let clashDone = false;
     const rowAt = i => i < an.rows.length ? an.rows[i] : derived[i - an.rows.length];
     const aAll = k => aRowsCache[k] || (aRowsCache[k] = approvalRows(L, ctx, pages, receipts[k].pages));
@@ -1052,6 +1174,7 @@ async function processPdf(fileBytes, opts) {
           } catch (_) { if (opts.debugFold) console.log("fold fail", _.message); }
         }
       }
+      if (RULES.length) discChanges = applyDiscountRules(an, RULES);
       Object.keys(alts).forEach(id => {      // the same approval twice with different content: keep the one whose prices match the receipt
         const sc = alts[id].map(c => ({ c, mm: priceMismatches(an, approvalRows(L, ctx, pages, c.pages).filter(r => !r.bad)) }));
         const ok = sc.filter(x => x.mm === 0);
@@ -1166,8 +1289,10 @@ async function processPdf(fileBytes, opts) {
       report.push({ order: label, status: 'UNCHANGED - needs review', problems, approvals: all.length });
       continue;
     }
-    const doSplit = !trivial && !quiet && (receipts.length > 1 || left.length > 0 || foldNext >= 0);
+    if (discChanges.length && (trivial || quiet || !groups) && an) { groups = [an.rows.map((_, i) => i)]; left = []; trivial = false; quiet = null; }
+    const doSplit = discChanges.length > 0 || (!trivial && !quiet && (receipts.length > 1 || left.length > 0 || foldNext >= 0));
     if (doSplit && foldNext >= 0) skipOrder.add(foldNext);
+    if (numberMap && kept === null) warnings.push('no number found for this order in the numbered file');
     if (!doSplit) {
       keepOrder();
       report.push({ order: label, status: 'unchanged', note: quiet ? 'one approval (not checked: ' + quiet + ')' : 'one approval only', approvals: receipts.length, serial: stamp, warnings });
@@ -1177,7 +1302,7 @@ async function processPdf(fileBytes, opts) {
     const emit = (sel, rc) => {
       const b = buildInvoice(an, sel);
       b.pages.forEach(pgb => {
-        const item = { src: s + pgb.tpl, content: pgb.bytes }; if (stamp !== null) item.stamp = stamp;
+        const item = { src: s + pgb.tpl, content: pgb.bytes }; if (rebuildStamp !== null) item.stamp = rebuildStamp;
         plan.push(item); splitPlan.push(item);
       });
       if (rc) rc.pages.forEach(pi => { const it = mk(pi, false); plan.push(it); splitPlan.push({ ...it }); });
@@ -1187,7 +1312,9 @@ async function processPdf(fileBytes, opts) {
     groups.forEach((g, k) => emit(g.map(rowAt), receipts[k]));
     if (left.length) emit(left.map(i => an.rows[i]), null);        // items with no approval: their own invoice at the end
     nSplit++;
-    report.push({ order: label, status: 'split', approvals: receipts.length, noApprovalItems: left.length, receipts: detail, warnings, serial: stamp,
+    if (opts.keepNumbers && !numberMap && kept === null) warnings.push('this receipt had no number to keep');
+    report.push({ order: label, status: 'split', approvals: receipts.length, noApprovalItems: left.length, receipts: detail, warnings, serial: rebuildStamp,
+                  discountChanges: discChanges.map(c => `${c.item}: discount ${fmtMicro(c.from)} -> ${fmtMicro(c.to)} (${+c.pct.toFixed(2)}%)`),
                   check: `${fmtCents(sc)} / ${fmtCents(sd)} / ${fmtCents(sn)}  vs original ${fmtMicro(an.total)} / ${fmtMicro(an.disc)} / ${fmtMicro(an.net === null ? an.total - an.disc : an.net)}` });
     if (oi % 10 === 0) { progress({ phase: 'Checking orders', done: oi, total: orders.length }); await tick(); }
   }
@@ -1330,6 +1457,7 @@ if (typeof module !== 'undefined') module.exports = root.SplitCore;
       var d;
       if (r.problems) d = r.problems.join(' | ');                       // real problem: left unchanged
       else if (r.warnings && r.warnings.length) d = 'CHECK: ' + r.warnings.join(' | ');
+      else if (r.discountChanges && r.discountChanges.length) d = 'discount changed: ' + r.discountChanges.join(' | ');
       else d = 'done';
       lines.push([fileName, r.order, r.serial == null ? '' : r.serial, r.status, r.approvals, d].map(csvCell).join(','));
     });
@@ -1386,6 +1514,13 @@ if (typeof module !== 'undefined') module.exports = root.SplitCore;
         wl.appendChild(li);
       });
       wb.appendChild(wl); card.appendChild(wb);
+    }
+    var dc = rep.filter(function (r) { return r.discountChanges && r.discountChanges.length; });
+    if (dc.length) {
+      var db = el('details'); db.appendChild(el('summary', null, 'Discount % changed in ' + dc.length + (dc.length === 1 ? ' order' : ' orders')));
+      var dl = el('ul');
+      dc.forEach(function (r) { var li = el('li'); li.appendChild(el('span', 'order', r.order)); r.discountChanges.forEach(function (p) { li.appendChild(el('span', 'why', p)); }); dl.appendChild(li); });
+      db.appendChild(dl); card.appendChild(db);
     }
     var noApp = rep.filter(function (r) { return r.noApprovalItems; });
     if (noApp.length) card.appendChild(el('p', 'note', noApp.length + (noApp.length === 1 ? ' order has' : ' orders have') + ' items not found in any approval: they got their own invoice at the end of the order, with no approval page.'));
@@ -1452,6 +1587,27 @@ if (typeof module !== 'undefined') module.exports = root.SplitCore;
     return sc;
   }
 
+  // ---- discount % rules
+  function addRuleRow() {
+    var row = document.createElement('div'); row.className = 'rulerow';
+    var a = document.createElement('input'); a.className = 'nm'; a.placeholder = 'Item name, e.g. crestor'; a.setAttribute('aria-label', 'Item name');
+    var b = document.createElement('input'); b.className = 'pc'; b.placeholder = '% e.g. 14'; b.inputMode = 'decimal'; b.setAttribute('aria-label', 'Discount percent');
+    var x = document.createElement('button'); x.type = 'button'; x.className = 'mini'; x.textContent = '\u2715'; x.title = 'Remove';
+    x.onclick = function () { row.remove(); };
+    row.appendChild(a); row.appendChild(b); row.appendChild(x); $('rulerows').appendChild(row);
+  }
+  function readRules() {
+    var out = [];
+    document.querySelectorAll('#rulerows .rulerow').forEach(function (r) {
+      var n = r.querySelector('.nm').value.trim(), p = r.querySelector('.pc').value.trim();
+      if (n && p) out.push({ name: n, pct: p });
+    });
+    return out;
+  }
+  addRuleRow(); $('addrule').addEventListener('click', addRuleRow);
+
+  $('numsrc').addEventListener('change', function () { $('numsrcx').style.display = $('numsrc').files.length ? '' : 'none'; });
+  $('numsrcx').addEventListener('click', function () { $('numsrc').value = ''; $('numsrcx').style.display = 'none'; });
   // ---- OCR for approval pages that are drawn as images/shapes (libraries are loaded only when such a page is met)
   var ocrWorkerP = null;
   function loadScript(src) { return new Promise(function (ok, no) { var t = document.createElement('script'); t.src = src; t.onload = ok; t.onerror = function () { no(new Error('could not load ' + src)); }; document.head.appendChild(t); }); }
@@ -1494,7 +1650,9 @@ if (typeof module !== 'undefined') module.exports = root.SplitCore;
     var out = $('results'); out.textContent = '';
     var splitOnly = $('splitonly').checked;
     var done = [];
-    var useNum = $('numbering').checked, nextNo = Math.max(0, parseInt($('startno').value, 10) || 0);
+    var numSrcBytes = null;
+    if ($('numsrc').files.length) { try { numSrcBytes = new Uint8Array(await $('numsrc').files[0].arrayBuffer()); } catch (e) { numSrcBytes = null; } }
+    var keepNum = $('keepnum').checked, useNum = $('numbering').checked && !keepNum && !numSrcBytes, nextNo = Math.max(0, parseInt($('startno').value, 10) || 0);
     for (var k = 0; k < files.length; k++) {
       var f = files[k];
       var card = el('section', 'panel card'); card.appendChild(el('h2', null, f.name));
@@ -1503,7 +1661,7 @@ if (typeof module !== 'undefined') module.exports = root.SplitCore;
       try {
         var bytes = new Uint8Array(await f.arrayBuffer());
         var res = await window.SplitCore.processPdf(bytes, {
-          PDFLib: window.PDFLib, splitOnly: splitOnly, attachLeft: $('attachleft').checked, numbering: { enabled: useNum, start: nextNo }, ocrPage: makeOcr(bytes),
+          PDFLib: window.PDFLib, splitOnly: splitOnly, attachLeft: $('attachleft').checked, discountRules: readRules(), keepNumbers: keepNum, numberSource: numSrcBytes, numbering: { enabled: useNum, start: nextNo }, ocrPage: makeOcr(bytes),
           onProgress: function (p) { phase.textContent = p.phase + ' ' + p.done + ' / ' + p.total; fill.style.width = (p.total ? Math.round(100 * p.done / p.total) : 0) + '%'; }
         });
         if (useNum && res.stats.nextSerial != null) nextNo = res.stats.nextSerial;   // several files: keep counting
