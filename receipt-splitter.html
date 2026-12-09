@@ -958,7 +958,7 @@ function parseRules(list) {
     let p = parseFloat(String(r && r.pct).replace(',', '.').replace('%', ''));
     if (!words.length || !(p >= 0)) return;
     if (p <= 1 && !/%/.test(String(r.pct))) p = p * 100;           // "0.14" means 14 %
-    out.push({ words, pct: p, label: String(r.name).trim() });
+    out.push({ words, pct: p, label: String(r.name).trim(), loc: !!r.loc });
   });
   return out;
 }
@@ -973,12 +973,20 @@ function applyDiscountRules(an, rules) {
     const rule = rules.find(r => ruleHits(r, row.name));
     if (!rule) return;
     const nd = Math.round(row.total * rule.pct / 100 / 1000) * 1000;       // 3 decimals
-    if (nd === row.disc) return;
+    const typeRun = rule.loc ? row.runs.find(r => colOfX(r.x, an.first.COLS) === 0 && r.text.trim() === 'Imp') : null;
+    if (nd === row.disc && !typeRun) return;
     const qc = row.runs.find(r => colOfX(r.x, an.first.COLS) === 4);
     const qty = qc ? parseFloat(qc.text.replace(/,/g, '')) : NaN;
     if (!(qty > 0)) throw new Error(`quantity of ${row.name} could not be read`);
     const nr = deriveRow(an, row, qty, row.total, nd, undefined);
     delete nr.qtyNote; delete nr.qtyAll;
+    if (typeRun) {                                           // the item is now a local item: S column says Loc instead of Imp
+      const f = an.pages[row.page].scan.fonts[typeRun.font]; ensureInv(f);
+      try {
+        const oldW = glyphWidth(f, typeRun.text, typeRun.size), newW = glyphWidth(f, 'Loc', typeRun.size), op = encodeFor(f, 'Loc');
+        nr.runs = nr.runs.map(r => r === typeRun || (r.x === typeRun.x && r.top === typeRun.top && r.text === typeRun.text) ? { ...r, text: 'Loc', x: r.x + oldW / 2 - newW / 2, operand: op, showOp: 'Tj' } : r);
+      } catch (_) { /* the font has no such letters: leave the type as it was */ }
+    }
     changes.push({ item: row.name, pct: rule.pct, from: row.disc, to: nd });
     an.disc += nd - row.disc; if (an.net !== null) an.net -= nd - row.disc;
     an.rows[i] = nr;
@@ -1592,15 +1600,16 @@ if (typeof module !== 'undefined') module.exports = root.SplitCore;
     var row = document.createElement('div'); row.className = 'rulerow';
     var a = document.createElement('input'); a.className = 'nm'; a.placeholder = 'Item name, e.g. crestor'; a.setAttribute('aria-label', 'Item name');
     var b = document.createElement('input'); b.className = 'pc'; b.placeholder = '% e.g. 14'; b.inputMode = 'decimal'; b.setAttribute('aria-label', 'Discount percent');
+    var lc = document.createElement('label'); lc.className = 'loc'; lc.style.cssText = 'display:flex;gap:4px;align-items:center;font-size:12.5px'; var ck = document.createElement('input'); ck.type = 'checkbox'; ck.className = 'lc'; ck.checked = true; lc.appendChild(ck); lc.appendChild(document.createTextNode('also mark as Loc'));
     var x = document.createElement('button'); x.type = 'button'; x.className = 'mini'; x.textContent = '\u2715'; x.title = 'Remove';
     x.onclick = function () { row.remove(); };
-    row.appendChild(a); row.appendChild(b); row.appendChild(x); $('rulerows').appendChild(row);
+    row.appendChild(a); row.appendChild(b); row.appendChild(lc); row.appendChild(x); $('rulerows').appendChild(row);
   }
   function readRules() {
     var out = [];
     document.querySelectorAll('#rulerows .rulerow').forEach(function (r) {
       var n = r.querySelector('.nm').value.trim(), p = r.querySelector('.pc').value.trim();
-      if (n && p) out.push({ name: n, pct: p });
+      if (n && p) out.push({ name: n, pct: p, loc: r.querySelector('.lc').checked });
     });
     return out;
   }
