@@ -887,6 +887,13 @@ function readFileAsBase64_(file){
   });
 }
 
+/** Order numbers typed in the New ticket box: one per line or separated by commas / semicolons (no repeats). */
+function orderList_(text){
+  const seen = {}, out = [];
+  String(text || '').split(/[\n,;\u060C]+/).forEach(function(x){ x = x.trim(); const k = normOrder(x); if(x && !seen[k]){ seen[k] = true; out.push(x); } });
+  return out;
+}
+
 function newTicketDialog(){
   const picked = [];                                       // the files chosen so far (kept here so each one can be removed)
   const now = new Date(), cur = MONTHS[now.getMonth()] + ' ' + now.getFullYear(), cycles = [];
@@ -921,12 +928,39 @@ function newTicketDialog(){
       form.orderNumber.addEventListener('input', function(){
         if(!typeTouched) form.orderType.value = inferType(form.orderNumber.value);      // suggestion only, the person can change it
       });
-      form.orderNumber.addEventListener('input', function(){
-        const n = normOrder(form.orderNumber.value), box = $('#dupWarn');
-        const hit = n.length > 5 ? S.tickets.filter(function(t){ return normOrder(t.orderNumber) === n; })[0] : null;
-        if(hit){ box.textContent = 'This order already has a ticket (' + hit.status + ', ' + fmtWhen(hit.createdAt) + '). Consider resending or reopening it instead of opening a new one.'; box.classList.remove('hidden'); }
+      // "Add another order": every click opens one more box, so one ticket can cover several orders with the same problem.
+      const MAX_ORDERS = 20;
+      const firstField = form.orderNumber.closest('.field');
+      firstField.insertAdjacentHTML('afterend', '<div id="extraOrders"></div><div class="field" style="margin-top:-6px"><button type="button" class="btn quiet" id="addOrderBtn">+ Add another order</button></div>');
+      const extraBox = document.getElementById('extraOrders'), addBtn = document.getElementById('addOrderBtn');
+      const allOrders = function(){
+        const vals = [form.orderNumber.value].concat(Array.prototype.map.call(extraBox.querySelectorAll('input'), function(i){ return i.value; }));
+        return orderList_(vals.join('\n'));
+      };
+      const checkDup = function(){
+        const box = $('#dupWarn');
+        let hit = null, hitOrder = '';
+        allOrders().forEach(function(o){
+          const n = normOrder(o);
+          const h = n.length > 5 ? S.tickets.filter(function(t){ return normOrder(t.orderNumber).split(',').indexOf(n) !== -1 || normOrder(t.orderNumber) === n; })[0] : null;
+          if(h && !hit){ hit = h; hitOrder = o; }
+        });
+        if(hit){ box.textContent = 'The order ' + hitOrder + ' already has a ticket (' + hit.status + ', ' + fmtWhen(hit.createdAt) + '). Consider resending or reopening it instead of opening a new one.'; box.classList.remove('hidden'); }
         else box.classList.add('hidden');
+      };
+      form.orderNumber.addEventListener('input', checkDup);
+      addBtn.addEventListener('click', function(){
+        if(1 + extraBox.querySelectorAll('input').length >= MAX_ORDERS){ toast('One ticket can hold up to ' + MAX_ORDERS + ' orders.'); return; }
+        const row = document.createElement('div');
+        row.className = 'field'; row.style.cssText = 'display:flex;gap:8px;align-items:center';
+        row.innerHTML = '<input class="in" dir="auto" autocomplete="off" placeholder="Another order number" style="flex:1"><button type="button" class="btn quiet" title="Remove this order">Remove</button>';
+        row.querySelector('input').addEventListener('input', checkDup);
+        row.querySelector('button').addEventListener('click', function(){ row.remove(); checkDup(); addBtn.disabled = false; });
+        extraBox.appendChild(row);
+        row.querySelector('input').focus();
+        if(1 + extraBox.querySelectorAll('input').length >= MAX_ORDERS) addBtn.disabled = true;
       });
+      form._allOrders = allOrders;
       const fileInput = document.getElementById('attachmentInput'), fileInfo = document.getElementById('attachmentInfo'), fileList = document.getElementById('attachmentList');
       const mb = function(n){ return (n / 1024 / 1024).toFixed(1) + ' MB'; };
       const showFiles = function(msg, bad){
@@ -975,8 +1009,11 @@ function newTicketDialog(){
         v.retailComment = document.getElementById('retailCommentInput').value.trim();
         if(!v.retailComment) throw new Error('Write a comment for Mohamed Sayed.');
       }
+      const orders = ($('#dlg form') && $('#dlg form')._allOrders) ? $('#dlg form')._allOrders() : orderList_(v.orderNumber);
+      if(!orders.length) throw new Error('Order number is required.');
+      v.orderNumber = orders.join(', ');                 // one ticket, all its orders together
       const d = await api('create', v);
-      toast(chk && chk.checked ? 'Ticket sent to ' + nameOf(v.to) + ' and created in the Retail Issue Tracker.' : 'Ticket sent to ' + nameOf(v.to));
+      toast(chk && chk.checked ? 'Ticket sent to ' + nameOf(v.to) + ' and created in the Retail Issue Tracker.' : 'Ticket sent to ' + nameOf(v.to) + (orders.length > 1 ? ' (' + orders.length + ' orders in one ticket)' : ''));
       S.tab = 'waiting'; applyPatch(d);
     }
   });
