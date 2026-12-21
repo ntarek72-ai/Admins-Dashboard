@@ -28,6 +28,7 @@ tr.bad td{background:var(--wbg)}
 </style></head><body><main>
 <h1>ClaimBridge</h1>
 <div class="mut">Your files are read on this device only. Nothing is uploaded.</div>
+<section><h2>Claim type</h2><select id="type"><option value="chronic">Chronic</option><option value="acute">Acute</option></select></section>
 <section><h2>1. Add files</h2>
 <label id="drop">Drop Excel files here, or click to choose<input id="file" type="file" accept=".xlsx,.xls,.xlsm,.csv" multiple hidden></label>
 <p><button class="alt" id="clear">Reset / New file</button></p><div id="err"></div></section>
@@ -43,15 +44,28 @@ tr.bad td{background:var(--wbg)}
 </main>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script>
-const COLS=['Sales Order','Payer','Corp Name','Cycle','ERX ID','Approval No','Done Date','Last Update','Cop','Copayment','Max Limit','Special reb','IMP%','IMP','IMP VALUE','LOCAL%','LOCAL','LOCAL VALUE','TOTAL VALUE','SUBTOTAL','Grand Total','NET','Delta','Submission month'];
-const MANUAL=['Done Date','Last Update','Max Limit','Special reb','Delta','Submission month'];
-const AUTO=COLS.filter(c=>!MANUAL.includes(c));
-const ALIAS={'Sales Order':['salesorder','order#','orderno','ordernumber','orderid'],'Payer':['payer','insurancecompany'],'Corp Name':['corpname','corporate'],'Cycle':['cycle','cycel'],'ERX ID':['erxid'],'Approval No':['approvalno','approvalref','approvalnumber'],'Cop':['cop','ordercopayment'],'Copayment':['copayment','copay','coval','قيمةالتحمل'],'IMP%':['imp%'],'IMP':['imp'],'IMP VALUE':['impvalue','impval','قيمةالمستورد'],'LOCAL%':['local%'],'LOCAL':['local'],'LOCAL VALUE':['localvalue','localval','قيمةالمحلي'],'TOTAL VALUE':['totalvalue','totalval','disc','discount','totaldiscount','اجماليقيمةالخصم'],'SUBTOTAL':['subtotal','sub'],'Grand Total':['grandtotal','الاجمالي'],'NET':['net','الصافي']};
+const AMOUNTS=['IMP%','IMP','IMP VALUE','LOCAL%','LOCAL','LOCAL VALUE','TOTAL VALUE','SUBTOTAL','Grand Total','NET','Delta','Submission month'];
+const TYPES={
+  chronic:{cols:['Sales Order','Payer','Corp Name','Cycle','ERX ID','Approval No','Done Date','Last Update','Cop','Copayment','Max Limit','Special reb',...AMOUNTS],
+    manual:['Done Date','Last Update','Max Limit','Special reb','Delta','Submission month'],labels:{},key:'claimsMap'},
+  acute:{cols:['Sales Order','Payer','Cycle','Approval No','Done Date','Last Update','Cop','Copayment','Special reb',...AMOUNTS],
+    manual:['Cycle','Done Date','Last Update','Special reb','Delta','Submission month'],
+    labels:{'Sales Order':'Order number','Last Update':'Last Update Date'},key:'claimsMapAcute'}
+};
+let type='chronic',COLS,AUTO;
+const label=c=>TYPES[type].labels[c]||c;
+const ALIAS={'Sales Order':['salesorder','order#','orderno','ordernumber','orderid','posreference','so'],'Payer':['payer','insurancecompany'],'Corp Name':['corpname','corporate'],'Cycle':['cycle','cycel'],'ERX ID':['erxid'],'Approval No':['approvalno','approvalref','approvalreference','approval','approvalnumber','appno','appnumber','app','approvalno#','app#','approval#','ssnbr'],'Cop':['cop','ordercopayment','copayment%','copay%'],'Copayment':['copayment','copay','coval','قيمةالتحمل'],'IMP%':['imp%'],'IMP':['imp'],'IMP VALUE':['impvalue','impval','قيمةالمستورد'],'LOCAL%':['local%','loc%'],'LOCAL':['local','loc'],'LOCAL VALUE':['localvalue','localval','locval','قيمةالمحلي'],'TOTAL VALUE':['totalvalue','totalval','disc','discount','totaldiscount','sumofdis','اجماليقيمةالخصم'],'SUBTOTAL':['subtotal','sub','sumofsubtotal'],'Grand Total':['grandtotal','sumoftotalapproved','الاجمالي'],'NET':['net','sumofnet','الصافي']};
 const norm=s=>String(s??'').toLowerCase().replace(/[^a-z0-9%#\u0600-\u06ff]/g,'');
 const $=id=>document.getElementById(id);
 const el=(t,p,x)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;p&&p.appendChild(e);return e};
-let files=[],out=[],saved={},missing=[],armed='';
-try{saved=JSON.parse(localStorage.getItem('claimsMap'))||{}}catch{}
+let files=[],out=[],saved={},missing=[];
+function setType(t){
+  type=TYPES[t]?t:'chronic';const T=TYPES[type];
+  COLS=T.cols;AUTO=COLS.filter(c=>!T.manual.includes(c));saved={};
+  try{saved=JSON.parse(localStorage.getItem(T.key))||{};localStorage.setItem('claimsType',type)}catch{}
+  $('type').value=type;
+}
+try{setType(localStorage.getItem('claimsType'))}catch{setType()}
 const blank=v=>v===undefined||v===null||String(v).trim()==='';
 
 function parse(name,wb){
@@ -62,10 +76,11 @@ function parse(name,wb){
     const heads=a[h].map(norm),labels=a[h].map(c=>String(c??''));
     const oi=heads.findIndex(x=>ALIAS['Sales Order'].includes(x));
     const rows=a.slice(h+1).filter(r=>/\d/.test(String(r[oi]??'')));
-    const item=heads.includes('productname')||heads.includes('heisenbergid');
-    const full=['erxid','subtotal','sub'].filter(x=>heads.includes(x)).length>=2;
+    const item=['productname','heisenbergid','itemcode','itemdescription','product','item'].some(x=>heads.includes(x));
+    const full=[['grandtotal','sumoftotalapproved'],['subtotal','sub','sumofsubtotal'],['net','sumofnet']].filter(g=>g.some(x=>heads.includes(x))).length>=2;
     const pc=heads.flatMap((x,i)=>x==='%'?[i]:[]);
-    if(pc.length===2){
+    pc.forEach(i=>{const n=heads[i+1];if(n==='imp'){heads[i]='imp%';labels[i]='% (IMP)'}else if(n==='local'||n==='loc'){heads[i]='local%';labels[i]='% (LOCAL)'}});
+    if(pc.length===2&&pc.every(i=>heads[i]==='%')){
       const avg=i=>{const v=rows.map(r=>parseFloat(r[i])).filter(n=>!isNaN(n));return v.reduce((a,b)=>a+b,0)/(v.length||1)};
       const [lo,hi]=avg(pc[0])<=avg(pc[1])?pc:[pc[1],pc[0]];
       heads[lo]='imp%';heads[hi]='local%';labels[lo]='% (IMP)';labels[hi]='% (LOCAL)';
@@ -100,9 +115,9 @@ function build(){
     for(const r of t.rows){
       const o={};
       for(const c of AUTO){const i=idx(t,c);o[c]=i<0?'':fmt(c,r[i])}
-      if(!o.Cycle){const i=t.heads.indexOf('ticket#');if(i>=0&&/^[^\d]+/.test(String(r[i]??'')))o.Cycle=fmt('Cycle',r[i])}
+      if(AUTO.includes('Cycle')&&!o.Cycle){const i=t.heads.indexOf('ticket#');if(i>=0&&/^[^\d]+/.test(String(r[i]??'')))o.Cycle=fmt('Cycle',r[i])}
       const id=o['Sales Order'];
-      for(const c of ['Payer','Corp Name','Cycle','Approval No'])if(!o[c]){
+      for(const c of ['Payer','Corp Name','Cycle','Approval No'])if(AUTO.includes(c)&&!o[c]){
         const found=lookup(f,id,c);
         if(c!=='Approval No')o[c]=found;
         else if(new Set(f.tabs.flatMap(x=>{const i=idx(x,c);return i<0?[]:x.rows.filter(y=>String(y[x.oi]).trim()===id).map(y=>fmt(c,y[i]))}).filter(Boolean)).size===1)o[c]=found;
@@ -139,16 +154,16 @@ function renderMap(){
   const on=files.flatMap(f=>f.tabs.filter(t=>t.on));
   const all=new Map();on.forEach(t=>t.heads.forEach((h,i)=>h&&all.set(h,t.labels[i])));
   for(const c of AUTO){
-    const l=el('label',box,c);const s=el('select',l);s.dir='ltr';
+    const l=el('label',box,label(c));const s=el('select',l);s.dir='ltr';
     const auto=[...new Set(on.map(t=>{const i=ALIAS[c].map(a=>t.heads.indexOf(a)).find(i=>i>=0);return i===undefined?null:t.labels[i]}).filter(Boolean))];
     s.add(new Option('Auto: '+(auto.join(' / ')||'not found'),''));
     all.forEach((lab,h)=>s.add(new Option(lab,h)));
     s.value=all.has(saved[c])?saved[c]:'';
-    s.onchange=()=>{s.value?saved[c]=s.value:delete saved[c];try{localStorage.setItem('claimsMap',JSON.stringify(saved))}catch{}renderOut()};
+    s.onchange=()=>{s.value?saved[c]=s.value:delete saved[c];try{localStorage.setItem(TYPES[type].key,JSON.stringify(saved))}catch{}renderOut()};
   }
 }
 function renderOut(){
-  armed='';$('msg').textContent='';
+  $('msg').textContent='';
   const {rows,dup}=build();
   const on=files.flatMap(f=>f.tabs.filter(t=>t.on));
   const pk=$('picked');pk.textContent='';
@@ -161,7 +176,7 @@ function renderOut(){
       const tr=el('tr',tb);[files.length>1?f.name+' / '+t.name:t.name,t.rows.length,sum('Grand Total'),sum('NET')].forEach(x=>el('td',tr,x));
     }
   }
-  const old=new Set(($('old').value.match(/S\d+/gi)||[]).map(x=>x.toUpperCase()));
+  const old=new Set($('old').value.split(/[\n\t,;]+/).map(x=>x.trim().toUpperCase()).filter(Boolean));
   const isOld=r=>old.has(r['Sales Order'].toUpperCase());
   out=rows;
   const s=$('sum');s.textContent='';
@@ -171,11 +186,11 @@ function renderOut(){
   if(dup)warn(`${dup} rows appear more than once in the chosen tabs. Nothing was removed.`);
   const n=rows.filter(isOld).length;if(n)warn(`${n} rows have an order already in the cumulative sheet.`);
   missing=out.length?AUTO.filter(c=>c!=='Cycle'&&out.every(r=>!r[c])):[];
-  if(missing.length){warn(`Empty in ALL rows: ${missing.join(', ')}. The column probably has a different name. Set it in "3. Column mapping".`);s.lastChild.style.fontWeight='bold'}
-  if(out.length)for(const c of AUTO){const m=out.filter(r=>!r[c]).length;if(m&&m<out.length)warn(`${c}: empty in ${m} rows.`)}
+  if(missing.length){warn(`Empty in ALL rows: ${missing.map(label).join(', ')}. Either the file does not have it, or it has a different name. If so, set it in "3. Column mapping".`);s.lastChild.style.fontWeight='bold'}
+  if(out.length)for(const c of AUTO){const m=out.filter(r=>!r[c]).length;if(m&&m<out.length)warn(`${label(c)}: empty in ${m} rows.`)}
   const t=$('prev');t.textContent='';
   if(!out.length)return;
-  const h=el('tr',t);COLS.forEach(c=>el('th',h,c));
+  const h=el('tr',t);COLS.forEach(c=>el('th',h,label(c)));
   out.forEach(r=>{const tr=el('tr',t);if(isOld(r))tr.className='bad';COLS.forEach(c=>el('td',tr,r[c]||''))});
 }
 function refresh(){renderMap();renderOut()}
@@ -196,12 +211,12 @@ $('clear').onclick=()=>{files=[];$('old').value='';$('msg').textContent=$('err')
 $('old').oninput=renderOut;
 $('copy').onclick=async()=>{
   if(!out.length){$('msg').textContent='Choose a tab first.';return}
-  if(missing.length&&armed!==missing.join()){armed=missing.join();$('msg').textContent=`Not copied yet. Empty in all rows: ${missing.join(', ')}. Check "Column mapping", or click Copy again to copy anyway.`;return}
   const lines=out.map(r=>COLS.map(c=>r[c]||'').join('\t'));
-  if($('head').checked)lines.unshift(COLS.join('\t'));
+  if($('head').checked)lines.unshift(COLS.map(label).join('\t'));
   const text=lines.join('\n');
   try{await navigator.clipboard.writeText(text);$('msg').textContent=`Copied ${out.length} rows.`;$('fb').hidden=true}
   catch{const a=$('fb');a.hidden=false;a.value=text;a.select();$('msg').textContent='Press Ctrl+C to copy.'}
 };
+$('type').onchange=e=>{setType(e.target.value);renderTabs();refresh()};
 renderOut();
 </script></body></html>
