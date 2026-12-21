@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr"><head><meta charset="utf-8">
+<title>ClaimBridge</title>
+<meta name="claude:search" content="A tool that reads claim Excel workbooks in the browser, lets the user pick tabs, maps differently named columns to a fixed cumulative sheet layout and copies the rows for pasting. English interface, light and dark.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f6f7f5;--card:#fff;--ink:#17231f;--mut:#66726d;--line:#d9dfdb;--acc:#0f766e;--warn:#9a5b00;--wbg:#fff3d6}
+@media(prefers-color-scheme:dark){:root{--bg:#111614;--card:#19201d;--ink:#e6ece9;--mut:#97a39e;--line:#2d3733;--acc:#2dd4bf;--warn:#ffd27a;--wbg:#3a2c0c}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:20px}
+h1{margin:0;font-size:24px}h2{font-size:17px;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:14px}
+.mut{color:var(--mut);font-size:13px}
+#drop{display:block;border:2px dashed var(--acc);border-radius:10px;padding:22px;text-align:center;cursor:pointer}
+.tab{display:flex;gap:8px;align-items:center;padding:4px 0;flex-wrap:wrap}
+.tag{font-size:12px;border:1px solid var(--line);border-radius:20px;padding:0 8px;color:var(--mut)}
+.tag.good{border-color:var(--acc);color:var(--acc)}
+button{font:inherit;border:1px solid var(--acc);background:var(--acc);color:var(--card);border-radius:8px;padding:8px 18px;cursor:pointer}
+button.alt{background:transparent;color:var(--acc)}
+select,input[type=text],textarea{font:inherit;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 6px;max-width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px;margin-top:8px}
+.grid label{display:flex;flex-direction:column;font-size:13px}
+.warn{background:var(--wbg);color:var(--warn);border-radius:8px;padding:6px 10px;margin:6px 0}
+.scroll{overflow:auto;max-height:420px;border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;font-size:12px;direction:ltr;white-space:nowrap}
+td,th{border:1px solid var(--line);padding:3px 8px}th{position:sticky;top:0;background:var(--card)}
+tr.bad td{background:var(--wbg)}
+</style></head><body><main>
+<h1>ClaimBridge</h1>
+<div class="mut">Your files are read on this device only. Nothing is uploaded.</div>
+<section><h2>1. Add files</h2>
+<label id="drop">Drop Excel files here, or click to choose<input id="file" type="file" accept=".xlsx,.xls,.xlsm,.csv" multiple hidden></label>
+<p><button class="alt" id="clear">Reset / New file</button></p><div id="err"></div></section>
+<section><h2>2. Choose tabs</h2><div id="tabs" class="mut">No files yet.</div>
+<div id="picked"></div><div id="pertab"></div></section>
+<section><h2>3. Column mapping</h2><details><summary>Open if a column looks wrong or empty (your choice is saved)</summary><div id="map" class="grid"></div></details></section>
+<section><h2>4. Review and copy</h2>
+<details><summary>Duplicate check: paste existing order numbers from your cumulative sheet (optional)</summary><textarea id="old" rows="3" style="width:100%" dir="ltr"></textarea></details>
+<div id="sum"></div>
+<p><button id="copy">Copy</button> <label><input type="checkbox" id="head"> Include headers</label> <span id="msg" class="mut"></span></p>
+<textarea id="fb" rows="4" style="width:100%" dir="ltr" hidden></textarea>
+<div class="scroll"><table id="prev"></table></div></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const COLS=['Sales Order','Payer','Corp Name','Cycle','ERX ID','Approval No','Done Date','Last Update','Cop','Copayment','Max Limit','Special reb','IMP%','IMP','IMP VALUE','LOCAL%','LOCAL','LOCAL VALUE','TOTAL VALUE','SUBTOTAL','Grand Total','NET','Delta','Submission month'];
+const MANUAL=['Done Date','Last Update','Max Limit','Special reb','Delta','Submission month'];
+const AUTO=COLS.filter(c=>!MANUAL.includes(c));
+const ALIAS={'Sales Order':['salesorder','order#','orderno','ordernumber','orderid'],'Payer':['payer','insurancecompany'],'Corp Name':['corpname','corporate'],'Cycle':['cycle','cycel'],'ERX ID':['erxid'],'Approval No':['approvalno','approvalref','approvalnumber'],'Cop':['cop','ordercopayment'],'Copayment':['copayment','copay','coval','قيمةالتحمل'],'IMP%':['imp%'],'IMP':['imp'],'IMP VALUE':['impvalue','impval','قيمةالمستورد'],'LOCAL%':['local%'],'LOCAL':['local'],'LOCAL VALUE':['localvalue','localval','قيمةالمحلي'],'TOTAL VALUE':['totalvalue','totalval','disc','discount','totaldiscount','اجماليقيمةالخصم'],'SUBTOTAL':['subtotal','sub'],'Grand Total':['grandtotal','الاجمالي'],'NET':['net','الصافي']};
+const norm=s=>String(s??'').toLowerCase().replace(/[^a-z0-9%#\u0600-\u06ff]/g,'');
+const $=id=>document.getElementById(id);
+const el=(t,p,x)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;p&&p.appendChild(e);return e};
+let files=[],out=[],saved={},missing=[],armed='';
+try{saved=JSON.parse(localStorage.getItem('claimsMap'))||{}}catch{}
+const blank=v=>v===undefined||v===null||String(v).trim()==='';
+
+function parse(name,wb){
+  const tabs=wb.SheetNames.map(sn=>{
+    const a=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:true,defval:null});
+    const h=a.slice(0,15).findIndex(r=>r.some(c=>ALIAS['Sales Order'].includes(norm(c))));
+    if(h<0)return{name:sn,rows:[],heads:[],kind:'none'};
+    const heads=a[h].map(norm),labels=a[h].map(c=>String(c??''));
+    const oi=heads.findIndex(x=>ALIAS['Sales Order'].includes(x));
+    const rows=a.slice(h+1).filter(r=>/\d/.test(String(r[oi]??'')));
+    const item=heads.includes('productname')||heads.includes('heisenbergid');
+    const full=['erxid','subtotal','sub'].filter(x=>heads.includes(x)).length>=2;
+    const pc=heads.flatMap((x,i)=>x==='%'?[i]:[]);
+    if(pc.length===2){
+      const avg=i=>{const v=rows.map(r=>parseFloat(r[i])).filter(n=>!isNaN(n));return v.reduce((a,b)=>a+b,0)/(v.length||1)};
+      const [lo,hi]=avg(pc[0])<=avg(pc[1])?pc:[pc[1],pc[0]];
+      heads[lo]='imp%';heads[hi]='local%';labels[lo]='% (IMP)';labels[hi]='% (LOCAL)';
+    }
+    return{name:sn,heads,labels,rows,oi,kind:item?'item':full?'inv':'part',on:false};
+  });
+  return{name,tabs,payer:''};
+}
+function idx(tab,col){
+  const pick=saved[col];
+  if(pick){const i=tab.heads.indexOf(pick);if(i>=0)return i}
+  for(const a of ALIAS[col]){const i=tab.heads.indexOf(a);if(i>=0)return i}
+  return -1;
+}
+function fmt(col,v){
+  if(blank(v)||v==='(blank)')return'';
+  if(typeof v==='number'){
+    if(col.endsWith('%')&&v<=1)return +(v*100).toFixed(4)+'%';
+    return String(+v.toFixed(4));
+  }
+  return String(v).replace(/[\t\r\n]+/g,' ').trim();
+}
+function lookup(f,order,col){
+  for(const t of f.tabs){if(!t.rows.length)continue;const i=idx(t,col);if(i<0)continue;
+    const r=t.rows.find(r=>String(r[t.oi]).trim()===order&&!blank(r[i]));if(r)return fmt(col,r[i])}
+  return'';
+}
+function build(){
+  const rows=[];
+  for(const f of files)for(const t of f.tabs){
+    if(!t.on)continue;
+    for(const r of t.rows){
+      const o={};
+      for(const c of AUTO){const i=idx(t,c);o[c]=i<0?'':fmt(c,r[i])}
+      if(!o.Cycle){const i=t.heads.indexOf('ticket#');if(i>=0&&/^[^\d]+/.test(String(r[i]??'')))o.Cycle=fmt('Cycle',r[i])}
+      const id=o['Sales Order'];
+      for(const c of ['Payer','Corp Name','Cycle','Approval No'])if(!o[c]){
+        const found=lookup(f,id,c);
+        if(c!=='Approval No')o[c]=found;
+        else if(new Set(f.tabs.flatMap(x=>{const i=idx(x,c);return i<0?[]:x.rows.filter(y=>String(y[x.oi]).trim()===id).map(y=>fmt(c,y[i]))}).filter(Boolean)).size===1)o[c]=found;
+      }
+      if(!o.Payer)o.Payer=f.payer;
+      rows.push(o);
+    }
+  }
+  // nothing is removed; identical rows are only counted so the user can be told
+  const seen=new Set();let dup=0;
+  for(const o of rows){const k=o['Sales Order']+'|'+o['Approval No']+'|'+o['Grand Total'];seen.has(k)?dup++:seen.add(k)}
+  return{rows,dup};
+}
+function renderTabs(){
+  const box=$('tabs');box.textContent='';
+  if(!files.length){box.textContent='No files yet.';return}
+  for(const f of files){
+    const d=el('div',box);el('b',d,f.name).dir='auto';
+    for(const t of f.tabs){
+      const l=el('label',d);l.className='tab';
+      const c=el('input',l);c.type='checkbox';c.checked=!!t.on;c.disabled=t.kind==='item'||!t.rows.length;
+      c.onchange=()=>{t.on=c.checked;refresh()};
+      el('span',l,t.name).dir='auto';
+      const g=el('span',l,{inv:'Invoices: '+t.rows.length+' rows',part:'Summary (missing columns): '+t.rows.length+' rows',item:'Item lines, not for copying',none:'No orders'}[t.kind]);
+      g.className='tag'+(t.kind==='inv'?' good':'');
+    }
+    if(!f.tabs.some(t=>t.heads.some(h=>ALIAS.Payer.includes(h)))){
+      const l=el('label',d,'No Payer in this file. Type it: ');const i=el('input',l);i.type='text';i.value=f.payer;i.oninput=()=>{f.payer=i.value;renderOut()};
+    }
+  }
+}
+function renderMap(){
+  const box=$('map');box.textContent='';
+  const on=files.flatMap(f=>f.tabs.filter(t=>t.on));
+  const all=new Map();on.forEach(t=>t.heads.forEach((h,i)=>h&&all.set(h,t.labels[i])));
+  for(const c of AUTO){
+    const l=el('label',box,c);const s=el('select',l);s.dir='ltr';
+    const auto=[...new Set(on.map(t=>{const i=ALIAS[c].map(a=>t.heads.indexOf(a)).find(i=>i>=0);return i===undefined?null:t.labels[i]}).filter(Boolean))];
+    s.add(new Option('Auto: '+(auto.join(' / ')||'not found'),''));
+    all.forEach((lab,h)=>s.add(new Option(lab,h)));
+    s.value=all.has(saved[c])?saved[c]:'';
+    s.onchange=()=>{s.value?saved[c]=s.value:delete saved[c];try{localStorage.setItem('claimsMap',JSON.stringify(saved))}catch{}renderOut()};
+  }
+}
+function renderOut(){
+  armed='';$('msg').textContent='';
+  const {rows,dup}=build();
+  const on=files.flatMap(f=>f.tabs.filter(t=>t.on));
+  const pk=$('picked');pk.textContent='';
+  if(on.length){const n=on.reduce((a,t)=>a+t.rows.length,0);el('b',pk,`Selected: ${on.length} tab(s), ${n} rows`)}
+  const pt=$('pertab');pt.textContent='';
+  if(on.length){
+    const tb=el('table',pt),hr=el('tr',tb);['Tab','Rows','Grand Total','NET'].forEach(x=>el('th',hr,x));
+    for(const f of files)for(const t of f.tabs.filter(t=>t.on)){
+      const sum=c=>{const i=idx(t,c);return i<0?'column not found':t.rows.reduce((a,x)=>a+(+fmt(c,x[i])||0),0).toLocaleString('en',{maximumFractionDigits:2})};
+      const tr=el('tr',tb);[files.length>1?f.name+' / '+t.name:t.name,t.rows.length,sum('Grand Total'),sum('NET')].forEach(x=>el('td',tr,x));
+    }
+  }
+  const old=new Set(($('old').value.match(/S\d+/gi)||[]).map(x=>x.toUpperCase()));
+  const isOld=r=>old.has(r['Sales Order'].toUpperCase());
+  out=rows;
+  const s=$('sum');s.textContent='';
+  const total=k=>out.reduce((a,r)=>a+(+r[k]||0),0).toLocaleString('en',{maximumFractionDigits:2});
+  el('p',s,`Rows: ${out.length} | Grand Total: ${total('Grand Total')} | NET: ${total('NET')}`);
+  const warn=x=>el('div',s,x).className='warn';
+  if(dup)warn(`${dup} rows appear more than once in the chosen tabs. Nothing was removed.`);
+  const n=rows.filter(isOld).length;if(n)warn(`${n} rows have an order already in the cumulative sheet.`);
+  missing=out.length?AUTO.filter(c=>c!=='Cycle'&&out.every(r=>!r[c])):[];
+  if(missing.length){warn(`Empty in ALL rows: ${missing.join(', ')}. The column probably has a different name. Set it in "3. Column mapping".`);s.lastChild.style.fontWeight='bold'}
+  if(out.length)for(const c of AUTO){const m=out.filter(r=>!r[c]).length;if(m&&m<out.length)warn(`${c}: empty in ${m} rows.`)}
+  const t=$('prev');t.textContent='';
+  if(!out.length)return;
+  const h=el('tr',t);COLS.forEach(c=>el('th',h,c));
+  out.forEach(r=>{const tr=el('tr',t);if(isOld(r))tr.className='bad';COLS.forEach(c=>el('td',tr,r[c]||''))});
+}
+function refresh(){renderMap();renderOut()}
+async function load(list){
+  $('err').textContent='';
+  for(const file of [...list]){
+    try{const f=parse(file.name,XLSX.read(await file.arrayBuffer(),{type:'array'}));
+      files=files.filter(x=>x.name!==f.name).concat(f)}
+    catch(e){el('div',$('err'),'Could not read '+file.name).className='warn'}
+  }
+  renderTabs();refresh();
+}
+$('file').onchange=e=>{load(e.target.files).then(()=>e.target.value='')};
+const drop=$('drop');
+drop.ondragover=e=>e.preventDefault();
+drop.ondrop=e=>{e.preventDefault();load(e.dataTransfer.files)};
+$('clear').onclick=()=>{files=[];$('old').value='';$('msg').textContent=$('err').textContent=$('fb').value='';$('fb').hidden=true;$('file').value='';renderTabs();refresh()};
+$('old').oninput=renderOut;
+$('copy').onclick=async()=>{
+  if(!out.length){$('msg').textContent='Choose a tab first.';return}
+  if(missing.length&&armed!==missing.join()){armed=missing.join();$('msg').textContent=`Not copied yet. Empty in all rows: ${missing.join(', ')}. Check "Column mapping", or click Copy again to copy anyway.`;return}
+  const lines=out.map(r=>COLS.map(c=>r[c]||'').join('\t'));
+  if($('head').checked)lines.unshift(COLS.join('\t'));
+  const text=lines.join('\n');
+  try{await navigator.clipboard.writeText(text);$('msg').textContent=`Copied ${out.length} rows.`;$('fb').hidden=true}
+  catch{const a=$('fb');a.hidden=false;a.value=text;a.select();$('msg').textContent='Press Ctrl+C to copy.'}
+};
+renderOut();
+</script></body></html>
