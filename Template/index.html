@@ -220,7 +220,7 @@ select:focus-visible,.btn:focus-visible{outline:3px solid #14181F;outline-offset
 
   <section id="checker">
     <div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap">
-      <h2>Review a sheet <span style="font-size:12px;font-weight:600;color:#6b7280;margin-left:8px">version 21 Dec 14:10</span></h2>
+      <h2>Review a sheet <span style="font-size:12px;font-weight:600;color:#6b7280;margin-left:8px">version 21 Dec 15:30</span></h2>
       <div style="font-size:15px;color:#5B6671">Upload the sheet you want to check. It is read inside your browser and is not uploaded anywhere.</div>
     </div>
     <div class="ckbox">
@@ -1192,7 +1192,7 @@ tiles.innerHTML = COMPANIES.filter((c) => c.featured).map((c) => {
   const isFormula = (s, hr, c) => { const x = s.cells[XL.addr(hr + 1, c)]; return !!(x && x.f); };
 
 
-  const ALIAS = [['disc', 'discount', 'discnt'], ['coval', 'covalue', 'copayval', 'قيمهالتحمل', 'قيمةالتحمل'], ['net', 'الصافي'], ['grandtotal', 'الاجمالي', 'الإجمالي'], ['totalval', 'اجماليالخصم', 'إجماليالخصم', 'totaldiscount']];
+  const ALIAS = [['disc', 'discount', 'discnt'], ['reb', 'rebate', 'rebates', 'rebats'], ['coval', 'covalue', 'copayval', 'قيمهالتحمل', 'قيمةالتحمل'], ['net', 'الصافي'], ['grandtotal', 'الاجمالي', 'الإجمالي'], ['totalval', 'اجماليالخصم', 'إجماليالخصم', 'totaldiscount']];
 
   const CAN = { copay: 'co', co: 'co', payment: 'pay', pay: 'pay', value: 'val', val: 'val', disc: 'discount', discnt: 'discount', discount: 'discount', rebats: 'rebates', rebate: 'rebates', rebates: 'rebates', qty: 'quantity', quantity: 'quantity', sub: 'sub', subtotal: 'subtotal', total: 'total', net: 'net', imp: 'imp', imported: 'imp', loc: 'local', local: 'local', egp: '', the: '', of: '', no: 'number', num: 'number', number: 'number', ref: 'reference', reference: 'reference', inv: 'invoice', invoice: 'invoice', order: 'order', price: 'price', name: 'name', card: 'card', id: 'id' };
   function toks(name) { return String(name).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9\u0600-\u06ff]+/).filter(Boolean).map((t) => (t in CAN ? CAN[t] : t)).filter(Boolean); }
@@ -1202,8 +1202,9 @@ tiles.innerHTML = COMPANIES.filter((c) => c.featured).map((c) => {
     const out = {}, used = {};
     tH.forEach((h) => { const u = uH.filter((x) => x.key === h.key)[0]; if (u) { out[h.key] = u; used[u.key] = 1; } });
     const rest = (list) => list.filter((x) => !used[x.key]);
-    tH.forEach((h) => {
-      if (out[h.key]) return; const base = h.key.replace(/#\d+$/, '');
+    const pend = [];
+    tH.forEach((h, hi) => {
+      if (out[h.key]) return; if (/%/.test(h.name) && tH[hi + 1] && !/%/.test(tH[hi + 1].name)) { pend.push(h); return; } const base = h.key.replace(/#\d+$/, '');
       const g = ALIAS.filter((a) => a.indexOf(base) >= 0)[0];
       let u = g ? rest(uH).filter((x) => g.indexOf(x.key.replace(/#\d+$/, '')) >= 0)[0] : null;
       if (!u && base.length >= 6) u = rest(uH).filter((x) => { const b = x.key.replace(/#\d+$/, ""); return b.length >= 6 && ed1(base, b); })[0];
@@ -1211,6 +1212,13 @@ tiles.innerHTML = COMPANIES.filter((c) => c.featured).map((c) => {
       if (!u && /val$/.test(base) && base.length >= 6) { const root = base.slice(0, -3); u = rest(uH).filter((x) => { const b = x.key.replace(/#\d+$/, ''); return /val$/.test(b) && b.length - 3 >= 3 && (b.slice(0, -3).indexOf(root) === 0 || root.indexOf(b.slice(0, -3)) === 0) && Math.abs(b.length - base.length) <= 3; })[0]; }
       if (!u) { let best = 0, bu = null, tie = false; rest(uH).forEach((x) => { const sc = tokSim(h.name, x.name); if (sc > best) { best = sc; bu = x; tie = false; } else if (sc === best && sc > 0) tie = true; }); if (best >= 0.6 && !tie) { u = bu; out.__fuzzy = (out.__fuzzy || []).concat([h.name + ' = ' + bu.name]); } }
       if (!u && /%/.test(h.name)) { const T = toks(h.name); const cand = rest(uH).filter((x) => /%/.test(x.name) && toks(x.name).some((t) => T.indexOf(t) >= 0)); if (cand.length === 1) u = cand[0]; } // a percentage column that shares a word with it ("SP REB %" = "SP %")
+      if (u) { out[h.key] = u; used[u.key] = 1; }
+    });
+    // a template '%' column goes with the '%' column of yours that sits just before the column matched to the template column on its right ("LOC %" next to "LOC"; yours may have three columns all called "%")
+    pend.forEach((h) => {
+      const i = tH.indexOf(h), R = out[tH[i + 1].key]; let u = null;
+      if (R && R.c != null) { const left = uH.filter((x) => x.c === R.c - 1)[0]; if (left && /%/.test(left.name) && !used[left.key]) u = left; }
+      if (!u) { const T = toks(h.name); const cand = rest(uH).filter((x) => /%/.test(x.name) && toks(x.name).some((t) => T.indexOf(t) >= 0)); if (cand.length === 1) u = cand[0]; }
       if (u) { out[h.key] = u; used[u.key] = 1; }
     });
     // position: a template column whose left and right neighbours are both matched, with exactly one unmatched column of yours between them, is that column (e.g. "So" = "Order")
@@ -1324,8 +1332,10 @@ tiles.innerHTML = COMPANIES.filter((c) => c.featured).map((c) => {
     const missing = [];
     inputs.forEach((h) => {
       const u = uMap[h.key]; if (!u) { missing.push(h.name); return; }
+      let pct100 = false; // a typed rebate column written as 16 (percent) while the template's Settings keep rates as 0.16
+      if (/^(reb|rebates?)$/i.test(String(h.name).trim())) { let mx = 0; for (let r = 1; r <= nLines; r++) { const x = U.cells[XL.addr(uHr + r, u.c)]; if (x && typeof x.v === 'number' && x.v > mx) mx = x.v; } const st0 = tpl.Settings || tpl.settings; let fr = 0; if (st0) for (const a2 in st0.cells) { const y = st0.cells[a2]; if (typeof y.v === 'number' && y.v > 0 && y.v < 1) fr++; } pct100 = mx > 1 && fr >= 2; }
       const isLocCol = /^(local|is ?loc\w*)$/i.test(String(h.name).trim()); // some sheets write the words local / imported instead of TRUE / FALSE
-      for (let r = 1; r <= nLines; r++) { const x = U.cells[XL.addr(uHr + r, u.c)]; if (x && x.v != null && x.v !== '') TB.cells[XL.addr(tHr + r, h.c)] = { v: isLocCol && typeof x.v === 'string' && /^\s*local\s*$/i.test(x.v) ? true : isLocCol && typeof x.v === 'string' && /^\s*import(ed)?\s*$/i.test(x.v) ? false : x.v }; }
+      for (let r = 1; r <= nLines; r++) { const x = U.cells[XL.addr(uHr + r, u.c)]; if (x && x.v != null && x.v !== '') TB.cells[XL.addr(tHr + r, h.c)] = { v: isLocCol && typeof x.v === 'string' && /^\s*local\s*$/i.test(x.v) ? true : isLocCol && typeof x.v === 'string' && /^\s*import(ed)?\s*$/i.test(x.v) ? false : pct100 && typeof x.v === 'number' ? Math.round(x.v * 1e9 / 100) / 1e9 : x.v }; }
     });
     // "Is Local" missing but the sheet has its own per-line rebate column: work it out from the rebate (local rate -> local)
     const locIn = inputs.filter((h) => !uMap[h.key] && /is ?loc/i.test(h.name))[0], rebU = uH.filter((h) => /^(rebates?|reb)$/i.test(String(h.name).trim()))[0], rebT = tH.filter((h) => /^(rebates?|reb)$/i.test(h.name.trim()) && uMap[h.key])[0] || (rebU ? { key: rebU.key } : null);
