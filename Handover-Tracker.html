@@ -929,7 +929,7 @@ function newTicketDialog(){
         if(!typeTouched) form.orderType.value = inferType(form.orderNumber.value);      // suggestion only, the person can change it
       });
       // "Add another order": every click opens one more box, so one ticket can cover several orders with the same problem.
-      const MAX_ORDERS = 20;
+      const MAX_ORDERS = 50;
       const firstField = form.orderNumber.closest('.field');
       firstField.insertAdjacentHTML('afterend', '<div id="extraOrders"></div><div class="field" style="margin-top:-6px"><button type="button" class="btn quiet" id="addOrderBtn">+ Add another order</button></div>');
       const extraBox = document.getElementById('extraOrders'), addBtn = document.getElementById('addOrderBtn');
@@ -945,7 +945,7 @@ function newTicketDialog(){
           const h = n.length > 5 ? S.tickets.filter(function(t){ return normOrder(t.orderNumber).split(',').indexOf(n) !== -1 || normOrder(t.orderNumber) === n; })[0] : null;
           if(h && !hit){ hit = h; hitOrder = o; }
         });
-        if(hit){ box.textContent = 'The order ' + hitOrder + ' already has a ticket (' + hit.status + ', ' + fmtWhen(hit.createdAt) + '). Consider resending or reopening it instead of opening a new one.'; box.classList.remove('hidden'); }
+        if(hit){ box.textContent = 'The order ' + hitOrder + ' already has a ticket (' + hit.status + ', ' + fmtWhen(hit.createdAt) + '). This is only a reminder: you can still send this ticket.'; box.classList.remove('hidden'); }
         else box.classList.add('hidden');
       };
       form.orderNumber.addEventListener('input', checkDup);
