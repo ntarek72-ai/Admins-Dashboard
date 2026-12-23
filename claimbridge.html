@@ -23,7 +23,7 @@ select,input[type=text],textarea{font:inherit;background:var(--card);color:var(-
 .warn{background:var(--wbg);color:var(--warn);border-radius:8px;padding:6px 10px;margin:6px 0}
 .scroll{overflow:auto;max-height:420px;border:1px solid var(--line);border-radius:8px}
 table{border-collapse:collapse;font-size:12px;direction:ltr;white-space:nowrap}
-td,th{border:1px solid var(--line);padding:3px 8px}th{position:sticky;top:0;background:var(--card)}
+td,th{border:1px solid var(--line);padding:3px 8px}th.ch{cursor:pointer;user-select:none}th.ch:hover{background:var(--wbg)}th.sel{background:var(--acc);color:var(--card)}th{position:sticky;top:0;background:var(--card)}
 tr.bad td{background:var(--wbg)}
 </style></head><body><main>
 <h1>ClaimBridge</h1>
@@ -38,6 +38,7 @@ tr.bad td{background:var(--wbg)}
 <section><h2>4. Review and copy</h2>
 <details><summary>Duplicate check: paste existing order numbers from your cumulative sheet (optional)</summary><textarea id="old" rows="3" style="width:100%" dir="ltr"></textarea></details>
 <div id="sum"></div>
+<p class="mut">Tip: click column names in the table to select them (click again to unselect), then press Ctrl+C. Esc clears the selection.</p>
 <p><button id="copy">Copy</button> <label><input type="checkbox" id="head"> Include headers</label> <span id="msg" class="mut"></span></p>
 <textarea id="fb" rows="4" style="width:100%" dir="ltr" hidden></textarea>
 <div class="scroll"><table id="prev"></table></div></section>
@@ -58,7 +59,16 @@ const ALIAS={'Sales Order':['salesorder','order#','orderno','ordernumber','order
 const norm=s=>String(s??'').toLowerCase().replace(/[^a-z0-9%#\u0600-\u06ff]/g,'');
 const $=id=>document.getElementById(id);
 const el=(t,p,x)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;p&&p.appendChild(e);return e};
-let files=[],out=[],saved={},missing=[];
+let files=[],out=[],saved={},missing=[],selCols=new Set();
+function selText(){const cs=COLS.filter(x=>selCols.has(x));return out.map(r=>cs.map(x=>r[x]||'').join('\t')).join('\n')}
+function showSel(){const cs=COLS.filter(x=>selCols.has(x));$('msg').textContent=cs.length?`Selected: ${cs.map(label).join(', ')} (${out.length} rows). Press Ctrl+C to copy.`:''}
+document.addEventListener('copy',e=>{
+  if(!selCols.size||!out.length)return;
+  const ns=String(getSelection()||'').trim();if(ns)return;
+  e.clipboardData.setData('text/plain',selText());e.preventDefault();
+  $('msg').textContent=`Copied: ${COLS.filter(x=>selCols.has(x)).map(label).join(', ')} (${out.length} rows).`;
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&selCols.size){selCols=new Set();document.querySelectorAll('#prev th.ch').forEach(t=>t.classList.remove('sel'));$('msg').textContent=''}});
 function setType(t){
   type=TYPES[t]?t:'chronic';const T=TYPES[type];
   COLS=T.cols;AUTO=COLS.filter(c=>!T.manual.includes(c));saved={};
@@ -190,7 +200,12 @@ function renderOut(){
   if(out.length)for(const c of AUTO){const m=out.filter(r=>!r[c]).length;if(m&&m<out.length)warn(`${label(c)}: empty in ${m} rows.`)}
   const t=$('prev');t.textContent='';
   if(!out.length)return;
-  const h=el('tr',t);COLS.forEach(c=>el('th',h,label(c)));
+  const h=el('tr',t);COLS.forEach(c=>{const th=el('th',h,label(c));th.className='ch'+(selCols.has(c)?' sel':'');th.title='Click to select this column, then press Ctrl+C.';
+    th.onclick=()=>{
+      selCols.has(c)?selCols.delete(c):selCols.add(c);
+      document.querySelectorAll('#prev th.ch').forEach((t,i)=>t.classList.toggle('sel',selCols.has(COLS[i])));
+      showSel();
+    }});
   out.forEach(r=>{const tr=el('tr',t);if(isOld(r))tr.className='bad';COLS.forEach(c=>el('td',tr,r[c]||''))});
 }
 function refresh(){renderMap();renderOut()}
