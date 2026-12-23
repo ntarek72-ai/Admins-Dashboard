@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr"><head><meta charset="utf-8">
+<title>Acute Builder</title>
+<meta name="claude:search" content="A tool that reads per-line order exports in the browser and builds the VPN or Walk In sheet: one row per order like a pivot table, with totals, cleaned names, colour or branch rules, then shows the result and downloads it as Excel. Light and dark.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#f6f7f5;--card:#fff;--ink:#17231f;--mut:#66726d;--line:#d9dfdb;--acc:#0f766e;--warn:#9a5b00;--wbg:#fff3d6}
+@media(prefers-color-scheme:dark){:root{--bg:#111614;--card:#19201d;--ink:#e6ece9;--mut:#97a39e;--line:#2d3733;--acc:#2dd4bf;--warn:#ffd27a;--wbg:#3a2c0c}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:20px}
+h1{margin:0;font-size:24px}h2{font-size:17px;margin:0 0 8px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-top:14px}
+.mut{color:var(--mut);font-size:13px}
+#drop{display:block;border:2px dashed var(--acc);border-radius:10px;padding:22px;text-align:center;cursor:pointer}
+button{font:inherit;border:1px solid var(--acc);background:var(--acc);color:var(--card);border-radius:8px;padding:8px 18px;cursor:pointer}
+button.alt{background:transparent;color:var(--acc)}
+select,input[type=text],textarea{font:inherit;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 6px;max-width:100%}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px;margin-top:8px}
+.grid label{display:flex;flex-direction:column;font-size:13px}
+.warn{background:var(--wbg);color:var(--warn);border-radius:8px;padding:6px 10px;margin:6px 0}
+.scroll{overflow:auto;max-height:460px;border:1px solid var(--line);border-radius:8px}
+table{border-collapse:collapse;font-size:12px;direction:ltr;white-space:nowrap}
+td,th{border:1px solid var(--line);padding:3px 8px}
+th{position:sticky;top:0;background:var(--card);cursor:pointer;user-select:none}th:hover{background:var(--wbg)}th.sel{background:var(--acc);color:var(--card)}
+.busy{display:none;align-items:center;gap:10px;background:var(--wbg);color:var(--warn);border-radius:8px;padding:8px 12px;margin:10px 0;font-weight:600}
+.busy.on{display:flex;position:sticky;top:8px;z-index:5}
+.spin{width:16px;height:16px;border:3px solid currentColor;border-right-color:transparent;border-radius:50%;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.u{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:4px 0}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body><main>
+<h1>Acute Builder</h1>
+<div class="mut">Your file is read on this device only. Nothing is uploaded.</div>
+<section><h2>Sheet type</h2><select id="mode"><option value="vpn">VPN</option><option value="walkin">Walk In</option></select> <span id="modeHelp" class="mut"></span></section>
+<div id="busy" class="busy" role="status" aria-live="polite"><span class="spin"></span><span id="busyTxt"></span></div>
+<section><h2>1. Add the system export</h2>
+<label id="drop">Drop the per-line Excel file here, or click to choose<input id="file" type="file" accept=".xlsx,.xls,.csv" hidden></label>
+<p><button class="alt" id="clear">Reset / New file</button> <span id="fname" class="mut"></span></p><div id="err"></div></section>
+<section><h2 id="h2">2. Rules</h2><div id="unk" class="mut"></div>
+<details><summary id="rsum">Rules (saved in this browser)</summary><div id="rules" class="grid"></div></details></section>
+<section><h2>3. Result</h2><div id="sum" class="mut">No file yet.</div>
+<p><button id="dl">Download Excel</button> <button class="alt" id="copy">Copy table</button> <label><input type="checkbox" id="head"> include headers</label> <span id="msg" class="mut"></span></p>
+<textarea id="fb" rows="4" style="width:100%" dir="ltr" hidden></textarea>
+<p class="mut">Tip: click column names to select them, then press Ctrl+C. Esc clears the selection.</p>
+<div class="scroll"><table id="prev"></table></div></section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.4.0/exceljs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const el=(t,p,x)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;p&&p.appendChild(e);return e};
+const norm=s=>String(s??'').toLowerCase().replace(/[^a-z0-9]/g,'');
+const blank=v=>v===undefined||v===null||String(v).trim()===''||String(v).trim()==='-'&&false;
+const isEmpty=v=>v===undefined||v===null||String(v).trim()==='';
+const numify=v=>{if(typeof v==='string'){const t=v.trim();if(/^[1-9]\d{0,14}$/.test(t)||t==='0')return Number(t)}return v};
+const numifyZ=v=>{if(typeof v==='string'){const t=v.trim();if(/^\d{1,15}$/.test(t))return Number(t);return t}return v};
+const clean=v=>String(v??'').replace(/\s+/g,' ').trim();
+function dateOf(v){
+  if(v instanceof Date)return new Date(v.getTime()+1000);
+  if(typeof v==='number'&&v>20000&&v<80000)return new Date(Math.round((v-25569)*864e5)+12e3);
+  return null;
+}
+const ymd=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const CATS={green:{need:'روشته خارجيه',color:'70AD47',name:'Green'},yellow:{need:'نموذج اصفر',color:'E1E310',name:'Yellow'},blue:{need:'نموذج ازرق',color:'5B9BD5',name:'Blue'},none:{need:'لا يلزم',color:null,name:'No colour'}};
+const DEF_COLOR={'out of network prescription':'green','special out of network prescription':'green','order prescription form':'green','acute - original prescription':'green',
+'acute - claim form':'yellow','axa yellow claim form':'yellow','chronic voucher':'none','metlife claim form':'blue',
+'medical provider':'none','chronic':'none','e-form':'none','estshara':'none','doctor on site':'none','acute':'none','enter prescription key':'none','acute - no prescription or claim form':'none','axa one health':'none'};
+const DEF_BRANCH={'nasr city':'MARWA','hadaba':'HADABA','dr farghal pharmacy':'DR FARGHAL PHARMACY','mohamed wagih':'MOHAMED WAGIH','mohamed salam ds':'MOHAMED SALAM DS','engy (gesr suez)':'ENGY (GESR SUEZ'};
+const MODES={
+ vpn:{label:'VPN',file:'VPN.xlsx',sheet:'VPN',help:'Per-line export, one row per order. TOTAL = sum of Item Total Price.',
+  OUT:['Order Number','TOTAL','SSNUM','PAYOR','ORDER TYPe','Need or no','BRANCH','Segregation','Approval Number','Dispense Number','Approval Reference','Order Status','Card Holder Name','Card','Creation','Cop'],
+  need:['ordernumber','itemtotalpriceegp'],dateFmt:'yyyy-mm-dd'},
+ walkin:{label:'Walk In',file:'Walk In.xlsx',sheet:'Walk In',help:'Only Co-Insurance lines. Orders with a refund are removed. TOTAL = sum of Total Delivered.',
+  OUT:['Pos Reference','Payer','Total','Name','Card Number','Co Payment','Create Date','Branch'],
+  need:['posreference','totaldelivered','paymenttype','orderreference'],dateFmt:'d-mmm'}
+};
+let mode='vpn',rulesC={...DEF_COLOR},rulesB={...DEF_BRANCH},raw=null,rows=[],info={},selCols=new Set();
+try{Object.assign(rulesC,JSON.parse(localStorage.getItem('vpnRules')||'{}'));Object.assign(rulesB,JSON.parse(localStorage.getItem('walkBranchRules')||'{}'));const m=localStorage.getItem('abMode');if(MODES[m])mode=m}catch{}
+const save=()=>{try{localStorage.setItem('vpnRules',JSON.stringify(rulesC));localStorage.setItem('walkBranchRules',JSON.stringify(rulesB))}catch{}};
+const OUT=()=>MODES[mode].OUT;
+function parse(wb){
+  for(const sn of wb.SheetNames){
+    const a=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:true,defval:null});
+    const h=a.slice(0,10).findIndex(r=>MODES[mode].need.every(n=>r.some(c=>norm(c)===n)));
+    if(h>=0)return{sheet:sn,heads:a[h].map(norm),data:a.slice(h+1)};
+  }
+  return null;
+}
+function buildVpn(){
+  const SRC={'Order Number':'ordernumber','PAYOR':'payer','ORDER TYPe':'ordertype','BRANCH':'branch','Approval Number':'approvalnumber','Dispense Number':'dispensenumber','Approval Reference':'approvalreference','Order Status':'orderstatus','Card Holder Name':'cardholdername','Card':'cardnumber','Creation':'creationdate','Cop':'copayment'};
+  const ix={};for(const c in SRC)ix[c]=raw.heads.indexOf(SRC[c]);const ia=raw.heads.indexOf('itemtotalpriceegp');
+  const map=new Map();let lines=0;
+  for(const r of raw.data){
+    const id=r[ix['Order Number']];if(isEmpty(id))continue;lines++;
+    const k=String(id).trim();let o=map.get(k);
+    if(!o){o={};for(const c in SRC)o[c]=ix[c]<0?null:r[ix[c]];o.sum=0;map.set(k,o)}
+    else for(const c in SRC)if(isEmpty(o[c])&&ix[c]>=0&&!isEmpty(r[ix[c]]))o[c]=r[ix[c]];
+    o.sum+=Number(r[ia])||0;
+  }
+  info={unknown:{},lines};
+  rows=[...map.values()].map(o=>{
+    const key=String(o['ORDER TYPe']??'').trim().toLowerCase();
+    let cat=rulesC[key];
+    if(!cat||!CATS[cat]){cat='none';if(key)info.unknown[o['ORDER TYPe']]=(info.unknown[o['ORDER TYPe']]||0)+1}
+    const axa=String(o.PAYOR??'').trim().toUpperCase()==='AXA';
+    const d=dateOf(o.Creation);
+    return{'Order Number':String(o['Order Number']).trim(),TOTAL:Math.round(o.sum*100)/100,
+      SSNUM:numify(axa?o['Dispense Number']:o['Approval Reference']),PAYOR:o.PAYOR??'',
+      'ORDER TYPe':isEmpty(o['ORDER TYPe'])?'(blank)':o['ORDER TYPe'],'Need or no':key?CATS[cat].need:'',BRANCH:o.BRANCH??'',Segregation:'',
+      'Approval Number':numify(o['Approval Number']),'Dispense Number':numify(o['Dispense Number']),'Approval Reference':numify(o['Approval Reference']),
+      'Order Status':o['Order Status']??'','Card Holder Name':clean(o['Card Holder Name']),Card:o.Card??'',
+      Creation:d||o.Creation||'',Cop:o.Cop??'',_color:CATS[cat].color};
+  });
+}
+function branchOf(ref){
+  let b=String(ref??'').replace(/\s*[-_]?\s*\d+\s*\/\s*\d+.*$/,'').replace(/[\s\-_]+$/,'').trim();
+  return b;
+}
+function buildWalk(){
+  const H=raw.heads,ix=n=>H.indexOf(n);
+  const ip=ix('posreference'),ic=ix('insurancecompany'),inm=ix('name'),icd=ix('cardnumber'),icp=ix('copayment'),idt=ix('createdate'),it=ix('totaldelivered'),ipt=ix('paymenttype'),ir=ix('orderreference');
+  const ci=[];let other=0;
+  for(const r of raw.data){
+    if(isEmpty(r[ip]))continue;
+    if(String(r[ipt]??'').trim().toLowerCase()==='co-insurance')ci.push(r);else other++;
+  }
+  const refunds=new Set();
+  raw.data.forEach(r=>{if(!isEmpty(r[ip])&&/refund/i.test(String(r[ir]??'')))refunds.add(String(r[ip]).trim())});
+  const map=new Map();
+  for(const r of ci){
+    const k=String(r[ip]).trim();if(refunds.has(k))continue;
+    let o=map.get(k);
+    if(!o){o={pay:r[ic],name:r[inm],card:r[icd],cop:r[icp],date:r[idt],ref:r[ir],sum:0};map.set(k,o)}
+    o.sum+=Number(r[it])||0;
+  }
+  info={unknownBranch:{},otherLines:other,refunds:[...refunds],ciLines:ci.length};
+  rows=[...map.entries()].map(([k,o])=>{
+    const cb=branchOf(o.ref),key=cb.toLowerCase();let b=rulesB[key];
+    if(b===undefined){b=cb.toUpperCase();if(cb)info.unknownBranch[cb]=(info.unknownBranch[cb]||0)+1}
+    const d=dateOf(o.date);
+    if(d)d.setHours(0,0,0,0);
+    return{'Pos Reference':k,Payer:o.pay??'',Total:Math.round(o.sum*100)/100,Name:o.name??'','Card Number':o.card??'','Co Payment':o.cop??'','Create Date':d||o.date||'',Branch:b};
+  });
+}
+function build(){rows=[];info={};if(!raw)return;mode==='vpn'?buildVpn():buildWalk()}
+const show=(r,c)=>{const v=r[c];if(v instanceof Date)return ymd(v);return v===null||v===undefined?'':String(v)};
+function renderRules(){
+  const box=$('rules');box.textContent='';
+  if(mode==='vpn'){
+    $('rsum').textContent='Colour rules (saved in this browser)';
+    Object.keys(rulesC).sort().forEach(k=>{
+      const l=el('label',box,k);const s=el('select',l);
+      for(const c in CATS)s.add(new Option(CATS[c].name+(CATS[c].color?'':' (لا يلزم)'),c));
+      s.value=rulesC[k];s.onchange=()=>{rulesC[k]=s.value;save();refresh()};
+    });
+  }else{
+    $('rsum').textContent='Branch names (from Order Reference, saved in this browser)';
+    Object.keys(rulesB).sort().forEach(k=>{
+      const l=el('label',box,k+' becomes');const i=el('input',l);i.type='text';i.value=rulesB[k];
+      i.onchange=()=>{rulesB[k]=i.value;save();refresh()};
+    });
+  }
+}
+function renderUnknown(){
+  const box=$('unk');box.textContent='';
+  if(mode==='vpn'){
+    const ks=Object.keys(info.unknown||{});
+    if(!ks.length){box.textContent=raw?'All order types are known.':'Order types that are not in your rules yet will show here.';return}
+    el('div',box,'These order types are not in your rules. They are left with no colour and "لا يلزم" until you choose:').className='warn';
+    ks.forEach(k=>{const d=el('div',box);d.className='u';el('b',d,k).dir='auto';el('span',d,`(${info.unknown[k]} orders)`).className='mut';
+      const s=el('select',d);s.add(new Option('Choose...',''));for(const c in CATS)s.add(new Option(CATS[c].name,c));
+      s.onchange=()=>{if(s.value){rulesC[String(k).trim().toLowerCase()]=s.value;save();refresh()}}});
+  }else{
+    const ks=Object.keys(info.unknownBranch||{});
+    if(!raw){box.textContent='Branch names that are not in your rules yet will show here.';return}
+    if(!ks.length){box.textContent='All branch names are known.';return}
+    el('div',box,'These branch names are not in your rules. I wrote them in capital letters. Change the name if you want:').className='warn';
+    ks.forEach(k=>{const d=el('div',box);d.className='u';el('b',d,k).dir='auto';el('span',d,`(${info.unknownBranch[k]} orders) becomes`).className='mut';
+      const i=el('input',d);i.type='text';i.value=k.toUpperCase();
+      i.onchange=()=>{rulesB[k.toLowerCase()]=i.value;save();refresh()}});
+  }
+}
+function renderOut(){
+  const s=$('sum');s.textContent='';const t=$('prev');t.textContent='';
+  if(!rows.length){s.textContent=raw?'No orders found.':'No file yet.';return}
+  const O=OUT(),tc=mode==='vpn'?'TOTAL':'Total';
+  const tot=rows.reduce((a,r)=>a+(Number(r[tc])||0),0).toLocaleString('en',{maximumFractionDigits:2});
+  const first=mode==='vpn'?`Orders: ${rows.length} (from ${info.lines} lines)`:`Orders: ${rows.length} (from ${info.ciLines} Co-Insurance lines)`;
+  el('p',s,`${first} | Total: ${tot}`).style.color='var(--ink)';
+  const warn=x=>el('div',s,x);const w=x=>{warn(x).className='warn'};
+  const dup=rows.length-new Set(rows.map(r=>r[O[0]])).size;if(dup)w(`${dup} repeated order numbers.`);
+  const skipEmpty=mode==='vpn'?['Segregation','Cop']:[];
+  O.filter(c=>!skipEmpty.includes(c)&&rows.every(r=>show(r,c)==='')).forEach(c=>w(`${c} is empty in all rows. Check the file.`));
+  const h=el('tr',t);
+  O.forEach(c=>{const th=el('th',h,c);th.className=selCols.has(c)?'sel':'';th.title='Click to select this column, then press Ctrl+C';
+    th.onclick=()=>{selCols.has(c)?selCols.delete(c):selCols.add(c);[...h.children].forEach((x,i)=>x.classList.toggle('sel',selCols.has(O[i])));showSel()}});
+  const N=1000;
+  rows.slice(0,N).forEach(r=>{const tr=el('tr',t);O.forEach(c=>{const td=el('td',tr,show(r,c));if(c==='ORDER TYPe'&&r._color){td.style.background='#'+r._color;td.style.color='#000'}})});
+  if(rows.length>N)el('div',s,`Showing the first ${N} orders here. Download and Copy include all ${rows.length}.`).className='mut';
+}
+function selText(){const cs=OUT().filter(c=>selCols.has(c));return rows.map(r=>cs.map(c=>show(r,c)).join('\t')).join('\n')}
+function showSel(){const cs=OUT().filter(c=>selCols.has(c));$('msg').textContent=cs.length?`Selected: ${cs.join(', ')} (${rows.length} rows). Press Ctrl+C to copy.`:''}
+document.addEventListener('copy',e=>{if(!selCols.size||!rows.length)return;if(String(getSelection()||'').trim())return;
+  e.clipboardData.setData('text/plain',selText());e.preventDefault();$('msg').textContent=`Copied: ${OUT().filter(c=>selCols.has(c)).join(', ')} (${rows.length} rows).`});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&selCols.size){selCols=new Set();renderOut();$('msg').textContent=''}});
+const paint=()=>new Promise(r=>requestAnimationFrame(()=>setTimeout(r,30)));
+async function busy(t){$('busyTxt').textContent=t;$('busy').classList.add('on');document.querySelectorAll('button').forEach(b=>b.disabled=true);await paint()}
+function idle(){$('busy').classList.remove('on');document.querySelectorAll('button').forEach(b=>b.disabled=false)}
+function refresh(){build();renderUnknown();renderRules();renderOut()}
+async function load(f){
+  $('err').textContent='';
+  try{
+    await busy('Reading the file... this can take a few seconds');
+    const wb=XLSX.read(await f.arrayBuffer(),{type:'array',cellDates:true});
+    await busy('Building the sheet...');
+    const p=parse(wb);
+    if(!p){el('div',$('err'),`I could not find the ${MODES[mode].label} columns in this file. Is the sheet type right?`).className='warn';return}
+    raw=p;$('fname').textContent=f.name+' (tab: '+p.sheet+')';selCols=new Set();refresh();
+  }catch(e){el('div',$('err'),'Could not read this file.').className='warn'}
+  finally{idle()}
+}
+function reset(){raw=null;rows=[];info={};selCols=new Set();$('fname').textContent='';$('err').textContent='';$('msg').textContent='';$('fb').hidden=true;refresh()}
+function setMode(m){mode=MODES[m]?m:'vpn';try{localStorage.setItem('abMode',mode)}catch{}$('mode').value=mode;$('modeHelp').textContent=MODES[mode].help;$('h2').textContent=mode==='vpn'?'2. Order types':'2. Branches'}
+$('mode').onchange=e=>{setMode(e.target.value);reset()};
+$('file').onchange=e=>{if(e.target.files[0])load(e.target.files[0]).then(()=>e.target.value='')};
+const drop=$('drop');drop.ondragover=e=>e.preventDefault();drop.ondrop=e=>{e.preventDefault();if(e.dataTransfer.files[0])load(e.dataTransfer.files[0])};
+$('clear').onclick=reset;
+$('copy').onclick=async()=>{
+  if(!rows.length){$('msg').textContent='Add a file first.';return}
+  const O=OUT(),L=rows.map(r=>O.map(c=>show(r,c)).join('\t'));if($('head').checked)L.unshift(O.join('\t'));
+  const text=L.join('\n');
+  try{await navigator.clipboard.writeText(text);$('msg').textContent=`Copied ${rows.length} rows.`;$('fb').hidden=true}
+  catch{const a=$('fb');a.hidden=false;a.value=text;a.select();$('msg').textContent='Press Ctrl+C to copy.'}
+};
+$('dl').onclick=async()=>{
+  if(!rows.length){$('msg').textContent='Add a file first.';return}
+  await busy('Preparing the Excel file...');
+  const M=MODES[mode],O=M.OUT,wb=new ExcelJS.Workbook(),ws=wb.addWorksheet(M.sheet);
+  ws.addRow(O);ws.getRow(1).font={bold:true};ws.views=[{state:'frozen',ySplit:1}];
+  rows.forEach(r=>{
+    const row=ws.addRow(O.map(c=>{const v=r[c];if(v instanceof Date)return new Date(Date.UTC(v.getFullYear(),v.getMonth(),v.getDate()));return v===''?null:v}));
+    if(r._color)row.getCell(O.indexOf('ORDER TYPe')+1).fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+r._color}};
+  });
+  const dc=O.indexOf(mode==='vpn'?'Creation':'Create Date')+1;ws.getColumn(dc).numFmt=M.dateFmt;
+  O.forEach((c,i)=>ws.getColumn(i+1).width=Math.max(12,Math.min(34,c.length+8)));
+  try{
+    const buf=await wb.xlsx.writeBuffer();
+    const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
+    a.download=M.file;document.body.appendChild(a);a.click();a.remove();$('msg').textContent=`Download started (${rows.length} rows).`;
+  }catch(e){$('msg').textContent='Download did not start. Use Copy table instead.'}
+  finally{idle()}
+};
+setMode(mode);refresh();
+</script></body></html>
