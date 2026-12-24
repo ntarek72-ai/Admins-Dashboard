@@ -214,6 +214,7 @@ const HANDOVER_PEOPLE = [
   { name: 'Khaled Gamal', email: 'k.gamal@yodawy.com' },
   { name: 'Magda Taliba', email: 'm.taliba@yodawy.com' },
   { name: 'Mahmoud El Maadawy', email: 'm.maadawy@yodawy.com' },
+  { name: 'Menna Ramadan', email: 'm.ramadan@yodawy.com' },
   { name: 'Mohamed Ashraf', email: 'm.azzam@yodawy.com' },
   { name: 'Mohamed El Deen', email: 'm.eldeen@yodawy.com' },
   { name: 'Mohamed Khaled', email: 'm.khaled@yodawy.com' },
@@ -222,7 +223,7 @@ const HANDOVER_PEOPLE = [
   { name: 'Nermin Mustafa', email: 'n.moustafa@yodawy.com' }
 ];
 const TEAM_NAMES = [
-  "Ahmed Mohamed", "Fatima Abdelmoneim", "Khaled Gamal", "Magda Taliba", "Mahmoud El Maadawy", "Mohamed Ashraf", "Mohamed El Deen", "Mohamed Khaled", "Mohamed Sayed", "Nada Onsy", "Nermin Mustafa"
+  "Ahmed Mohamed", "Fatima Abdelmoneim", "Khaled Gamal", "Magda Taliba", "Mahmoud El Maadawy", "Menna Ramadan", "Mohamed Ashraf", "Mohamed El Deen", "Mohamed Khaled", "Mohamed Sayed", "Nada Onsy", "Nermin Mustafa"
 ];
 const PHARMACY_LIST = ["El Hadaba","Marwa","Moslmany","Mohamed Salam","Farghal","ENGY","Mo Wagih","Omranya"];
 const COMPANY_LIST = [
@@ -486,7 +487,8 @@ async function sendIssueToHandover(issue, toEmail, note){
   try{
     const base = {
       orderNumber: issue.oldOrderNumber, company: issue.company, pharmacy: issue.pharmacy, cycle: issue.cycle,
-      issue: issue.comment, to: toEmail, note: note || '', retailIssueId: issue.id
+      issue: issue.comment, to: toEmail, note: note || '', retailIssueId: issue.id,
+      forceNew: true        // an order that already had a ticket before is allowed again: a new ticket is opened without asking
     };
     let j = await callHandover(base);
     let linkedExisting = false;
@@ -1099,7 +1101,8 @@ const TEAM_EMAILS = {
   "m.azzam@yodawy.com": "Mohamed Ashraf",
   "n.moustafa@yodawy.com": "Nermin Mustafa",
   "m.eldeen@yodawy.com": "Mohamed El Deen",
-  "f.abdelmoneim@yodawy.com": "Fatima Abdelmoneim"
+  "f.abdelmoneim@yodawy.com": "Fatima Abdelmoneim",
+  "m.ramadan@yodawy.com": "Menna Ramadan"
 };
 let currentPassword = null;     // the personal password typed at sign-in; kept only in memory
 
